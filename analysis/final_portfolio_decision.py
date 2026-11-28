@@ -117,7 +117,7 @@ from agents.ai_decision_reconciler import (
 )
 
 from data.database import (
-    get_latest_recommendation_id,
+    resolve_candidate_recommendation_id,
 )
 
 from analysis.audit import (
@@ -2053,8 +2053,51 @@ def run_governed_chain(
     # RECOMMENDATION ID
     # ============================================================
 
-    recommendation_id = get_latest_recommendation_id(
+    recommendation_id = row_value(
+        base_row,
+        "Recommendation ID",
+        "recommendation_id",
+        "RecommendationID",
+        "recommendationId",
+        default=None,
+    )
+
+    # Treat null/blank candidate values as absent, not as IDs.
+    if recommendation_id is not None:
+        try:
+            if pd.isna(recommendation_id):
+                recommendation_id = None
+        except (TypeError, ValueError):
+            pass
+
+    if isinstance(recommendation_id, str):
+        recommendation_id = recommendation_id.strip() or None
+
+    recommendation_date = row_value(
+        base_row,
+        "Recommendation Date",
+        "recommendation_date",
+        default=None,
+    )
+
+    if recommendation_date is not None:
+        try:
+            if pd.isna(recommendation_date):
+                recommendation_date = None
+        except (TypeError, ValueError):
+            pass
+
+    if recommendation_date is not None:
+        recommendation_date = str(recommendation_date).strip() or None
+
+    recommendation_id = resolve_candidate_recommendation_id(
         ticker=ticker,
+        recommendation_id=recommendation_id,
+        recommendation_date=(
+            recommendation_date
+            if recommendation_id is None
+            else None
+        ),
     )
 
     # ============================================================
@@ -2080,7 +2123,11 @@ def run_governed_chain(
         base_row=base_row,
         portfolio_summary=portfolio_summary,
         evidence_snapshot=get_recommendation_evidence_snapshot(
-            candidate=base_row,
+            candidate=(
+                base_row
+                if recommendation_id is not None
+                else None
+            ),
             recommendation_id=recommendation_id,
         ),
     )
@@ -2969,23 +3016,16 @@ def build_final_result(
     # CANDIDATE CONTEXT
     # ========================================================
 
-    candidate = chain.get(
-        "candidate",
-        base_row,
-    )
+    # Only use candidate context explicitly passed through the governed
+    # chain. Never fall back to raw base_row for recommendation lineage.
+    candidate = chain.get("candidate")
+    if not isinstance(candidate, dict):
+        candidate = {}
 
     recommendation_id = first_value(
         candidate.get("Recommendation ID"),
         candidate.get("recommendation_id"),
-        base_row.get("Recommendation ID"),
-        base_row.get("recommendation_id"),
     )
-
-    if not isinstance(candidate, dict):
-        candidate = base_row
-
-    if not isinstance(candidate, dict):
-        candidate = {}
 
     ownership = candidate.get(
         "ownership",

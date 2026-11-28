@@ -16,6 +16,7 @@ Database:
 """
 
 import sqlite3
+import logging
 import os
 import json
 import pandas as pd
@@ -2657,4 +2658,117 @@ def get_latest_recommendation_id(
 
     finally:
 
+        conn.close()
+
+
+# =====================================================
+# RESOLVE CANDIDATE RECOMMENDATION ID
+# =====================================================
+
+def resolve_candidate_recommendation_id(
+    ticker,
+    recommendation_id=None,
+    recommendation_date=None,
+):
+    """
+    Resolve recommendation lineage without guessing.
+
+    An explicit ID is authoritative but must belong to the ticker.
+    Without an explicit ID, ticker/date must identify exactly one row.
+    Ambiguous, missing, or invalid matches return None.
+    """
+
+    ticker = str(ticker or "").strip().upper()
+    if not ticker:
+        return None
+
+    conn = get_connection()
+
+    try:
+        cursor = conn.cursor()
+
+        if recommendation_id is not None:
+            try:
+                if isinstance(recommendation_id, bool):
+                    raise ValueError("Boolean is not a valid recommendation ID.")
+
+                if isinstance(recommendation_id, str):
+                    raw_id = recommendation_id.strip()
+                    if not raw_id.isdecimal():
+                        raise ValueError("Recommendation ID string is not numeric.")
+                    resolved_id = int(raw_id)
+                else:
+                    resolved_id = int(recommendation_id)
+                    if resolved_id != recommendation_id:
+                        raise ValueError("Recommendation ID is not an integer.")
+
+            except (TypeError, ValueError, OverflowError):
+                logging.getLogger(__name__).warning(
+                    "Rejected invalid recommendation ID %r for %s.",
+                    recommendation_id,
+                    ticker,
+                )
+                return None
+
+            cursor.execute(
+                """
+                SELECT id
+                FROM recommendations
+                WHERE id = ?
+                  AND UPPER(TRIM(ticker)) = ?
+                """,
+                (resolved_id, ticker),
+            )
+            row = cursor.fetchone()
+
+            if row is None:
+                logging.getLogger(__name__).warning(
+                    "Recommendation ID %s does not belong to ticker %s.",
+                    resolved_id,
+                    ticker,
+                )
+                return None
+
+            return row[0]
+
+        if recommendation_date is None:
+            return None
+
+        recommendation_date = str(recommendation_date).strip()
+        if not recommendation_date:
+            return None
+
+        cursor.execute(
+            """
+            SELECT id
+            FROM recommendations
+            WHERE UPPER(TRIM(ticker)) = ?
+              AND date = ?
+            ORDER BY id
+            LIMIT 2
+            """,
+            (ticker, recommendation_date),
+        )
+        rows = cursor.fetchmany(2)
+
+        if len(rows) == 0:
+            logging.getLogger(__name__).warning(
+                "No recommendation found for %s on %s.",
+                ticker,
+                recommendation_date,
+            )
+            return None
+
+        if len(rows) > 1:
+            logging.getLogger(__name__).warning(
+                "Ambiguous recommendation lineage for %s on %s; "
+                "multiple records match. No ID selected.",
+                ticker,
+                recommendation_date,
+            )
+            return None
+
+        return rows[0][0]
+
+    finally:
         conn.close()
