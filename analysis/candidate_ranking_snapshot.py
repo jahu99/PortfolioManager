@@ -418,7 +418,7 @@ def save_buy_new_selection_input_snapshot(
     portfolio_df.to_csv(paths["portfolio_at_selection"], index=False)
     selected_df.to_csv(paths["selector_output"], index=False)
 
-    print("\\nBUY NEW FULL-POOL DIAGNOSTIC SNAPSHOT SAVED")
+    print("\nBUY NEW FULL-POOL DIAGNOSTIC SNAPSHOT SAVED")
     print(f"Full scan rows: {len(scan_df)} | selector rows: {len(selected_df)}")
     for label, path in paths.items():
         print(f"{label}: {path}")
