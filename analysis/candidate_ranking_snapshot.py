@@ -51,6 +51,7 @@ The portfolio snapshot is written to:
 
 """
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -86,6 +87,17 @@ FINAL_PORTFOLIO_DECISIONS_SNAPSHOT_FILE = (
 # ============================================================
 # HELPERS
 # ============================================================
+
+def capture_buy_new_selection_pool(results, top_n=200):
+    """Deep-copy the complete scored pool before truncating scan results.
+
+    Returns the immutable-for-this-run diagnostic pool and the normal
+    top_n scan list. The two lists do not share nested mutable objects.
+    """
+    full_scan_pool = deepcopy(results)
+    truncated_results = results[:top_n]
+    return full_scan_pool, truncated_results
+
 
 def save_candidate_ranking_snapshot(
     results,
