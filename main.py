@@ -145,6 +145,8 @@ from analysis.candidate_ranking_snapshot import (
 
     save_buy_new_pipeline_snapshot,
 
+    save_buy_new_selection_input_snapshot,
+
 )
 
 from analysis.candidate_selection import (
@@ -1324,6 +1326,14 @@ def main():
                 pd.DataFrame(buy_new_selection_pool),
                 portfolio_summary=portfolio_summary,
             )
+        )
+
+        # Read-only audit: preserve the exact full scan input before
+        # any shortlist or downstream portfolio-governance filtering.
+        save_buy_new_selection_input_snapshot(
+            buy_new_selection_pool,
+            portfolio_summary,
+            buy_new_candidates,
         )
 
         # Include selected candidates outside Top 200 downstream.
