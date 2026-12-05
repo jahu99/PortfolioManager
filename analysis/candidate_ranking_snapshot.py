@@ -51,6 +51,7 @@ The portfolio snapshot is written to:
 
 """
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -368,3 +369,58 @@ def save_buy_new_pipeline_snapshot(
         FINAL_PORTFOLIO_DECISIONS_SNAPSHOT_FILE,
 
     )
+
+
+# ============================================================
+# FULL BUY NEW SELECTION INPUT SNAPSHOT
+# ============================================================
+
+def save_buy_new_selection_input_snapshot(
+    full_scan_pool,
+    portfolio_summary,
+    selected_candidates,
+):
+    """Persist the exact full scan input and selector output for audit.
+
+    This is diagnostic-only: it copies the supplied objects and does not
+    alter candidate eligibility, ranking, selection, or portfolio decisions.
+    A timestamped set of CSVs is written so prior runs are not overwritten.
+    """
+    DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    snapshot_time = datetime.now(timezone.utc)
+    captured_at = snapshot_time.isoformat(timespec="microseconds")
+    run_id = snapshot_time.strftime("%Y%m%dT%H%M%S%fZ")
+
+    def as_frame(value):
+        if value is None:
+            return pd.DataFrame()
+        if isinstance(value, pd.DataFrame):
+            return value.copy()
+        return pd.DataFrame(value).copy()
+
+    scan_df = as_frame(full_scan_pool)
+    portfolio_df = as_frame(portfolio_summary)
+    selected_df = as_frame(selected_candidates)
+
+    scan_df.insert(0, "Snapshot Captured At UTC", captured_at)
+    scan_df.insert(0, "Full Scan Source Row", range(0, len(scan_df)))
+    scan_df.insert(0, "Full Scan Rank", range(1, len(scan_df) + 1))
+
+    for frame in (portfolio_df, selected_df):
+        frame.insert(0, "Snapshot Captured At UTC", captured_at)
+
+    paths = {
+        "full_scan_pool": DATA_DIRECTORY / f"buy_new_full_scan_pool_{run_id}.csv",
+        "portfolio_at_selection": DATA_DIRECTORY / f"buy_new_portfolio_at_selection_{run_id}.csv",
+        "selector_output": DATA_DIRECTORY / f"buy_new_selector_output_{run_id}.csv",
+    }
+    scan_df.to_csv(paths["full_scan_pool"], index=False)
+    portfolio_df.to_csv(paths["portfolio_at_selection"], index=False)
+    selected_df.to_csv(paths["selector_output"], index=False)
+
+    print("\nBUY NEW FULL-POOL DIAGNOSTIC SNAPSHOT SAVED")
+    print(f"Full scan rows: {len(scan_df)} | selector rows: {len(selected_df)}")
+    for label, path in paths.items():
+        print(f"{label}: {path}")
+
+    return paths

@@ -145,6 +145,8 @@ from analysis.candidate_ranking_snapshot import (
 
     save_buy_new_pipeline_snapshot,
 
+    save_buy_new_selection_input_snapshot,
+
 )
 
 from analysis.candidate_selection import (
@@ -1325,6 +1327,21 @@ def main():
                 portfolio_summary=portfolio_summary,
             )
         )
+
+        # Read-only audit: preserve the exact full scan input.
+        # Snapshot failure must never interrupt portfolio processing.
+        try:
+            save_buy_new_selection_input_snapshot(
+                buy_new_selection_pool,
+                portfolio_summary,
+                buy_new_candidates,
+            )
+        except Exception as snapshot_error:
+            print(
+                "BUY NEW SNAPSHOT ERROR — continuing portfolio analysis:",
+                type(snapshot_error).__name__,
+                str(snapshot_error),
+            )
 
         # Include selected candidates outside Top 200 downstream.
         if (
