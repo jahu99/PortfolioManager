@@ -387,8 +387,9 @@ def save_buy_new_selection_input_snapshot(
     A timestamped set of CSVs is written so prior runs are not overwritten.
     """
     DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
-    captured_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    snapshot_time = datetime.now(timezone.utc)
+    captured_at = snapshot_time.isoformat(timespec="microseconds")
+    run_id = snapshot_time.strftime("%Y%m%dT%H%M%S%fZ")
 
     def as_frame(value):
         if value is None:
@@ -401,14 +402,12 @@ def save_buy_new_selection_input_snapshot(
     portfolio_df = as_frame(portfolio_summary)
     selected_df = as_frame(selected_candidates)
 
-    if not scan_df.empty:
-        scan_df.insert(0, "Full Scan Rank", range(1, len(scan_df) + 1))
-        scan_df.insert(1, "Full Scan Source Row", range(0, len(scan_df)))
-        scan_df.insert(2, "Snapshot Captured At UTC", captured_at)
+    scan_df.insert(0, "Snapshot Captured At UTC", captured_at)
+    scan_df.insert(0, "Full Scan Source Row", range(0, len(scan_df)))
+    scan_df.insert(0, "Full Scan Rank", range(1, len(scan_df) + 1))
 
     for frame in (portfolio_df, selected_df):
-        if not frame.empty:
-            frame.insert(0, "Snapshot Captured At UTC", captured_at)
+        frame.insert(0, "Snapshot Captured At UTC", captured_at)
 
     paths = {
         "full_scan_pool": DATA_DIRECTORY / f"buy_new_full_scan_pool_{run_id}.csv",
