@@ -5,6 +5,35 @@ import pandas as pd
 from analysis import candidate_ranking_snapshot as snapshot
 
 
+def test_full_scan_pool_is_deep_copied_before_top_200_truncation():
+    results = [
+        {
+            "Ticker": f"TICKER{i:03d}",
+            "Metrics": {"scores": [float(i), float(i + 1)]},
+        }
+        for i in range(205)
+    ]
+
+    full_scan_pool, top_200 = snapshot.capture_buy_new_selection_pool(
+        results,
+        top_n=200,
+    )
+
+    assert len(full_scan_pool) == 205
+    assert len(top_200) == 200
+    assert full_scan_pool[0]["Ticker"] == "TICKER000"
+    assert full_scan_pool[-1]["Ticker"] == "TICKER204"
+    assert top_200[0]["Ticker"] == "TICKER000"
+    assert top_200[-1]["Ticker"] == "TICKER199"
+
+    # Downstream mutation of a selected row must not alter the audit pool.
+    top_200[0]["Metrics"]["scores"][0] = -999.0
+    results[204]["Metrics"]["scores"][0] = -888.0
+
+    assert full_scan_pool[0]["Metrics"]["scores"][0] == 0.0
+    assert full_scan_pool[-1]["Metrics"]["scores"][0] == 204.0
+
+
 def test_snapshot_preserves_full_pool_and_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(snapshot, "DATA_DIRECTORY", tmp_path)
 
