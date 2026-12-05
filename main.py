@@ -141,6 +141,8 @@ from analysis.portfolio_recalibration import (
 
 from analysis.candidate_ranking_snapshot import (
 
+    capture_buy_new_selection_pool,
+
     save_candidate_ranking_snapshot,
 
     save_buy_new_pipeline_snapshot,
@@ -1095,10 +1097,11 @@ def main():
         f"{len(results)}"
     )
 
-    # Preserve the full scored pool for BUY NEW selection.
-    buy_new_selection_pool = list(results)
-
-    results = results[:200]
+    # Capture an independent full scored pool before Top 200 truncation.
+    buy_new_selection_pool, results = capture_buy_new_selection_pool(
+        results,
+        top_n=200,
+    )
 
     print(
         f"TOP 200 INVESTMENT CANDIDATES: "
