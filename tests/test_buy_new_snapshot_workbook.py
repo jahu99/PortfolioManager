@@ -91,6 +91,9 @@ def test_buy_new_snapshot_sheet_failure_is_non_fatal(tmp_path, capsys):
     }
     workbook_path = tmp_path / "diagnostic.xlsx"
     with pd.ExcelWriter(workbook_path, engine="openpyxl") as writer:
+        pd.DataFrame({"Existing": ["still written"]}).to_excel(
+            writer, sheet_name="Existing Summary", index=False
+        )
         write_buy_new_snapshot_sheets(writer, paths)
 
     captured = capsys.readouterr()
