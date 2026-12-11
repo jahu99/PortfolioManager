@@ -57,6 +57,7 @@ def test_buy_new_snapshot_sheets_reuse_exact_csv_snapshots(tmp_path):
     ]
 
     full_pool = pd.read_excel(workbook_path, sheet_name="BUY NEW Full Scan Pool")
+    pd.testing.assert_frame_equal(full_pool, scan, check_dtype=False)
     assert len(full_pool) == 205
     assert full_pool["Ticker"].iloc[-1] == "TICKER204"
     assert full_pool["Full Scan Rank"].iloc[-1] == 205
