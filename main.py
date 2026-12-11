@@ -1302,6 +1302,8 @@ def main():
     final_portfolio_decisions = None
     capital_allocation = None
     market_intelligence = pd.DataFrame()
+    buy_new_candidates = pd.DataFrame()
+    buy_new_snapshot_paths = None
 
     try:
 
@@ -1334,7 +1336,7 @@ def main():
         # Read-only audit: preserve the exact full scan input.
         # Snapshot failure must never interrupt portfolio processing.
         try:
-            save_buy_new_selection_input_snapshot(
+            buy_new_snapshot_paths = save_buy_new_selection_input_snapshot(
                 buy_new_selection_pool,
                 portfolio_summary,
                 buy_new_candidates,
@@ -2801,7 +2803,8 @@ def main():
         portfolio_manager_review,
         growth_plan,
         final_portfolio_decisions,
-        recommendation_learning
+        recommendation_learning,
+        buy_new_snapshot_paths=buy_new_snapshot_paths,
     )
 
     print(
