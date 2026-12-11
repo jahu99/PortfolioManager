@@ -4,6 +4,40 @@ from datetime import datetime
 import sqlite3
 import json
 
+
+def write_buy_new_snapshot_sheets(writer, snapshot_paths):
+    """Write the exact persisted BUY NEW selector snapshots to Excel.
+
+    Each sheet is isolated so a diagnostic export failure cannot prevent
+    the rest of the report workbook from being written.
+    """
+    if not isinstance(snapshot_paths, dict):
+        print("BUY NEW workbook diagnostics skipped: snapshot paths unavailable")
+        return
+
+    sheets = (
+        ("full_scan_pool", "BUY NEW Full Scan Pool"),
+        ("portfolio_at_selection", "BUY NEW Portfolio at Selection"),
+        ("selector_output", "BUY NEW Selector Output"),
+    )
+    for key, sheet_name in sheets:
+        path = snapshot_paths.get(key)
+        if path is None:
+            print(f"BUY NEW workbook diagnostic missing path: {key}")
+            continue
+        try:
+            dataframe = pd.read_csv(path)
+            dataframe.to_excel(writer, sheet_name=sheet_name, index=False)
+            print(
+                f"BUY NEW workbook sheet created: {sheet_name} "
+                f"({len(dataframe)} rows) from {path}"
+            )
+        except Exception as exc:
+            print(
+                f"BUY NEW workbook sheet warning — {sheet_name}: "
+                f"{type(exc).__name__}: {exc}"
+            )
+
 # ============================================================
 # Final Portfolio Decisions - Executive Report Contract
 # ============================================================
@@ -4961,7 +4995,8 @@ def create_report(
     portfolio_manager_review=None,
     growth_plan=None,
     final_portfolio_decisions=None,
-    recommendation_learning=None
+    recommendation_learning=None,
+    buy_new_snapshot_paths=None,
 ):
 
     print("STARTING REPORT CREATION")
@@ -7909,6 +7944,9 @@ def create_report(
             sheet_name="Alerts",
             index=False
         )
+
+        # Read-only diagnostic exports of the exact selector snapshots.
+        write_buy_new_snapshot_sheets(writer, buy_new_snapshot_paths)
     # =========================================================
     # WORKBOOK VERIFICATION
     # =========================================================
