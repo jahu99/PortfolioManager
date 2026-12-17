@@ -504,6 +504,75 @@ def make_sensitivity(obs: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def make_event_filter_diagnostic(obs: pd.DataFrame) -> pd.DataFrame:
+    """Show whether each event exclusion actually removes valid outcomes."""
+    rows = []
+    for convention, group in obs.groupby("entry_convention"):
+        for horizon in HORIZONS:
+            status_col = f"forward_{horizon}d_status"
+            window_col = f"forward_{horizon}d_event_in_window"
+            raw_col = f"forward_{horizon}d_raw_open_to_close_pct"
+            adj_col = f"forward_{horizon}d_adjusted_open_to_adjusted_close_pct"
+
+            status_ok = group[status_col].eq("ok")
+            prior_flags = {}
+            for lookback in (20, 50, 200):
+                col = f"event_in_prior_{lookback}s"
+                prior_flags[lookback] = (
+                    group[col].fillna(False).astype(bool)
+                    if col in group else pd.Series(False, index=group.index)
+                )
+            window_flags = (
+                group[window_col].fillna(False).astype(bool)
+                if window_col in group else pd.Series(False, index=group.index)
+            )
+
+            treatments = [
+                ("all_available", status_ok),
+                ("exclude_prior_20s_events", status_ok & ~prior_flags[20]),
+                ("exclude_prior_50s_events", status_ok & ~prior_flags[50]),
+                ("exclude_prior_200s_events", status_ok & ~prior_flags[200]),
+                ("exclude_events_during_horizon", status_ok & ~window_flags),
+                ("exclude_prior_200s_and_horizon_events",
+                 status_ok & ~prior_flags[200] & ~window_flags),
+            ]
+
+            for treatment, mask in treatments:
+                selected = group.loc[mask]
+                raw_values = pd.to_numeric(selected[raw_col], errors="coerce")
+                adj_values = pd.to_numeric(selected[adj_col], errors="coerce")
+                rows.append({
+                    "entry_convention": convention,
+                    "horizon_sessions": horizon,
+                    "treatment": treatment,
+                    "candidate_rows": len(group),
+                    "valid_outcomes": int(status_ok.sum()),
+                    "prior_20s_events_in_valid": int((status_ok & prior_flags[20]).sum()),
+                    "prior_50s_events_in_valid": int((status_ok & prior_flags[50]).sum()),
+                    "prior_200s_events_in_valid": int((status_ok & prior_flags[200]).sum()),
+                    "horizon_events_in_valid": int((status_ok & window_flags).sum()),
+                    "prior_200s_and_horizon_events_in_valid": int(
+                        (status_ok & prior_flags[200] & window_flags).sum()
+                    ),
+                    "selected_rows": int(mask.sum()),
+                    "removed_from_valid": int(status_ok.sum() - mask.sum()),
+                    "raw_return_count": int(raw_values.notna().sum()),
+                    "adjusted_return_count": int(adj_values.notna().sum()),
+                    "prior_flag_null_in_valid": int(
+                        (status_ok & group.get(
+                            "event_in_prior_200s",
+                            pd.Series(np.nan, index=group.index)
+                        ).isna()).sum()
+                    ),
+                    "window_flag_null_in_valid": int(
+                        (status_ok & group.get(
+                            window_col, pd.Series(np.nan, index=group.index)
+                        ).isna()).sum()
+                    ),
+                })
+    return pd.DataFrame(rows)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -558,6 +627,11 @@ def main() -> int:
 
     sensitivity = make_sensitivity(observations)
     sensitivity.to_csv(OUT_DIR / "return_sensitivity.csv", index=False)
+
+    event_filter_diagnostic = make_event_filter_diagnostic(observations)
+    event_filter_diagnostic.to_csv(
+        OUT_DIR / "event_filter_diagnostic.csv", index=False
+    )
 
     # Compact event inventory by severity and event/action classification.
     if not events.empty:
