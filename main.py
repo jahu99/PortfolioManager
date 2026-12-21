@@ -1002,12 +1002,6 @@ def main():
             rebalance_recommendations
         )
 
-        save_buy_new_momentum_shadow(
-            buy_new_shadow,
-            decisions,
-        )
-
-
 
         trade_plan = generate_trade_plan(
             portfolio_summary,
@@ -1092,7 +1086,11 @@ def main():
 
         portfolio_manager_review = None
 
-    
+    # Always persist the shadow evidence, even if portfolio processing failed.
+    save_buy_new_momentum_shadow(
+        buy_new_shadow,
+        decisions,
+    )
 
     # ---------------------------------
     # AI Portfolio Intelligence
