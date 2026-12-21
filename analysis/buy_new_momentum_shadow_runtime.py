@@ -1,14 +1,14 @@
 """Full-universe BUY NEW momentum shadow evaluation (diagnostic only)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from analysis.quality import score_quality
 from analysis.growth import score_growth
+from analysis.quality import score_quality
 from data.fundamentals import get_fundamentals
 
 MIN_INVESTMENT_SCORE = 75
@@ -125,7 +125,7 @@ def build_buy_new_momentum_shadow(candidates, calibrated_weights):
                     "SCORED_PASS" if score >= MIN_INVESTMENT_SCORE
                     else "SCORED_BELOW_75"
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 row["Scoring Status"] = (
                     f"SCORING_ERROR:{type(exc).__name__}"
                 )
@@ -190,14 +190,17 @@ def save_buy_new_momentum_shadow(shadow, production_decisions):
     """Write shadow evidence separately and annotate production BUY NEW actions."""
     output = shadow.copy() if isinstance(shadow, pd.DataFrame) else pd.DataFrame()
     production = pd.DataFrame(columns=["Ticker", "Production Action"])
-    if isinstance(production_decisions, pd.DataFrame) and not production_decisions.empty:
-        if {"Ticker", "Action"}.issubset(production_decisions.columns):
-            production = production_decisions[["Ticker", "Action"]].copy()
-            production["Ticker"] = (
-                production["Ticker"].astype(str).str.upper().str.strip()
-            )
-            production = production.drop_duplicates("Ticker").rename(
-                columns={"Action": "Production Action"}
+    if (
+        isinstance(production_decisions, pd.DataFrame)
+        and not production_decisions.empty
+        and {"Ticker", "Action"}.issubset(production_decisions.columns)
+    ):
+        production = production_decisions[["Ticker", "Action"]].copy()
+        production["Ticker"] = (
+            production["Ticker"].astype(str).str.upper().str.strip()
+        )
+        production = production.drop_duplicates("Ticker").rename(
+            columns={"Action": "Production Action"}
             )
     if not output.empty:
         output = output.merge(production, on="Ticker", how="left")
@@ -229,7 +232,7 @@ def save_buy_new_momentum_shadow(shadow, production_decisions):
             output.loc[selected_index, "BNM_Shadow_Selected"] = True
     directory = Path("reports") / "buy_new_momentum_shadow"
     directory.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_UTC")
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_UTC")
     path = directory / f"buy_new_momentum_shadow_{stamp}.csv"
     output.to_csv(path, index=False)
     print(
