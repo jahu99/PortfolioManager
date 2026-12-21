@@ -124,6 +124,11 @@ from analysis.universe_filter import filter_investable_universe
 
 from analysis.scanner import run_market_scan
 
+from analysis.buy_new_momentum_shadow_runtime import (
+    build_buy_new_momentum_shadow,
+    save_buy_new_momentum_shadow,
+)
+
 from analysis.capital_allocator import (
     generate_capital_allocation
 )
@@ -337,9 +342,19 @@ def main():
     )
 
 
-    candidates = run_market_scan(
+    all_candidates = run_market_scan(
         tickers,
-        limit=200
+        limit=200,
+        return_all=True,
+    )
+
+    # Production continues to receive exactly the original top 200.
+    candidates = all_candidates[:200]
+
+    # Independent shadow evaluation across the full scanner output.
+    buy_new_shadow = build_buy_new_momentum_shadow(
+        all_candidates,
+        calibrated_weights,
     )
 
 
@@ -988,7 +1003,6 @@ def main():
         )
 
 
-
         trade_plan = generate_trade_plan(
             portfolio_summary,
             portfolio_optimisation,
@@ -1072,7 +1086,11 @@ def main():
 
         portfolio_manager_review = None
 
-    
+    # Always persist the shadow evidence, even if portfolio processing failed.
+    save_buy_new_momentum_shadow(
+        buy_new_shadow,
+        decisions,
+    )
 
     # ---------------------------------
     # AI Portfolio Intelligence
