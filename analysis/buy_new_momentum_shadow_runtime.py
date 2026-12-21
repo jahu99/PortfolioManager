@@ -168,7 +168,9 @@ def build_buy_new_momentum_shadow(candidates, calibrated_weights):
         rankable["BNM_Shadow_Rank"] = (
             rankable.groupby("decision_date").cumcount() + 1
         )
-        rankable["BNM_Shadow_Selected"] = True
+        # Selection is assigned after production decisions are available,
+        # using the production BUY NEW count as the daily comparison target.
+        rankable["BNM_Shadow_Selected"] = False
         result = result.drop(
             columns=["BNM_Combined_Score", "BNM_Shadow_Rank",
                      "BNM_Shadow_Selected"]
@@ -202,6 +204,23 @@ def save_buy_new_momentum_shadow(shadow, production_decisions):
         output["Production BUY NEW"] = (
             output["Production Action"].astype(str).str.upper().eq("BUY NEW")
         )
+        output["BNM_Shadow_Selected"] = False
+        production_buy_new_count = int(output["Production BUY NEW"].sum())
+        output["BNM_Selection_Target"] = production_buy_new_count
+
+        # Compare like-for-like: select the same number of candidates as
+        # production BUY NEW, from the latest available signal date only.
+        if (
+            production_buy_new_count > 0
+            and {"decision_date", "BNM_Shadow_Rank"}.issubset(output.columns)
+        ):
+            latest_date = output["decision_date"].dropna().max()
+            latest = output[
+                output["decision_date"].eq(latest_date)
+                & output["BNM_Shadow_Rank"].notna()
+            ].sort_values("BNM_Shadow_Rank")
+            selected_index = latest.head(production_buy_new_count).index
+            output.loc[selected_index, "BNM_Shadow_Selected"] = True
     directory = Path("reports") / "buy_new_momentum_shadow"
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_UTC")
