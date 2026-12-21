@@ -11,7 +11,8 @@ PRICE_PERIOD = "18mo"
 
 def run_market_scan(
     tickers,
-    limit=200
+    limit=200,
+    return_all=False,
 ):
 
     print(
@@ -143,6 +144,8 @@ def run_market_scan(
 
 
 
+            raw_df = df.copy()
+
             df = add_indicators(
                 df
             )
@@ -158,6 +161,7 @@ def run_market_scan(
                     "Ticker": ticker,
 
                     "df": df,
+                    "Raw df": raw_df,
 
                     "Technical Score":
                         score_result.get(
@@ -205,4 +209,4 @@ def run_market_scan(
     )
 
 
-    return candidates[:limit]
+    return candidates if return_all else candidates[:limit]
