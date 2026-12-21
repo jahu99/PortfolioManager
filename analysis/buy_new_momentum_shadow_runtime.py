@@ -109,6 +109,12 @@ def build_buy_new_momentum_shadow(candidates, calibrated_weights):
         if row["BNM_Eligible"]:
             try:
                 fundamentals = get_fundamentals(ticker)
+                if isinstance(fundamentals, dict):
+                    fundamentals = {
+                        key: value
+                        for key, value in fundamentals.items()
+                        if value is not None
+                    }
                 quality, _ = score_quality(fundamentals)
                 growth = score_growth(fundamentals)["Growth Score"]
                 score = round(
