@@ -85,6 +85,10 @@ opportunity selection.
 
 import pandas as pd
 
+from analysis.buy_new_repeat_cap import (
+    filter_recently_selected_candidates,
+)
+
 
 # ============================================================
 # CONFIGURATION
@@ -1726,6 +1730,10 @@ def select_buy_new_candidates(
 
     top_n=DEFAULT_TOP_CANDIDATES,
 
+    signal_date=None,
+
+    repeat_cap_history_path=None,
+
 ):
 
     """
@@ -2089,6 +2097,26 @@ def select_buy_new_candidates(
             .copy()
 
         )
+
+    # --------------------------------------------------------
+    # C CAP 1: ROLLING 26 SIGNAL-DATE REPEAT CAP
+    #
+    # Apply after authoritative priority ranking and before
+    # top_n, so the next-ranked eligible candidates fill slots.
+    # Only final governed BUY NEW decisions are recorded by main.
+    # --------------------------------------------------------
+
+    if signal_date is not None:
+
+        buy_new_candidates = filter_recently_selected_candidates(
+            buy_new_candidates,
+            signal_date=signal_date,
+            history_path=repeat_cap_history_path,
+        )
+
+    if buy_new_candidates.empty:
+
+        return pd.DataFrame()
 
     # --------------------------------------------------------
     # TOP BUY NEW CANDIDATES

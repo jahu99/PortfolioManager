@@ -1,5 +1,6 @@
 import pandas as pd
 import traceback
+from datetime import datetime, timezone
 
 from data.fundamentals import (
     get_fundamentals,
@@ -153,6 +154,10 @@ from analysis.candidate_ranking_snapshot import (
 
 from analysis.candidate_selection import (
     select_buy_new_candidates,
+)
+
+from analysis.buy_new_repeat_cap import (
+    record_final_buy_new_decisions,
 )
 
 from analysis.valuation import (
@@ -1326,10 +1331,15 @@ def main():
         # performed before portfolio governance.
         # ---------------------------------
 
+        buy_new_signal_date = datetime.now(
+            timezone.utc
+        ).date().isoformat()
+
         buy_new_candidates = (
             select_buy_new_candidates(
                 pd.DataFrame(buy_new_selection_pool),
                 portfolio_summary=portfolio_summary,
+                signal_date=buy_new_signal_date,
             )
         )
 
@@ -2292,6 +2302,25 @@ def main():
     # production decision chain.
 
     # ---------------------------------
+
+    # Persist only confirmed final BUY NEW actions.
+    # Shortlisted candidates and rejected proposals do not consume the cap.
+    try:
+        recorded_repeat_cap = record_final_buy_new_decisions(
+            final_portfolio_decisions,
+            signal_date=buy_new_signal_date,
+        )
+        print(
+            "BUY NEW REPEAT CAP HISTORY: "
+            f"{recorded_repeat_cap} confirmed selections recorded."
+        )
+    except Exception as repeat_cap_error:
+        print(
+            "CRITICAL BUY NEW REPEAT CAP HISTORY ERROR:",
+            type(repeat_cap_error).__name__,
+            str(repeat_cap_error),
+        )
+        raise
 
     save_buy_new_pipeline_snapshot(
 
