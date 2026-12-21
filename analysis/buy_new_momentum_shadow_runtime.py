@@ -189,7 +189,7 @@ def build_buy_new_momentum_shadow(candidates, calibrated_weights):
 def save_buy_new_momentum_shadow(shadow, production_decisions):
     """Write shadow evidence separately and annotate production BUY NEW actions."""
     output = shadow.copy() if isinstance(shadow, pd.DataFrame) else pd.DataFrame()
-    production = pd.DataFrame()
+    production = pd.DataFrame(columns=["Ticker", "Production Action"])
     if isinstance(production_decisions, pd.DataFrame) and not production_decisions.empty:
         if {"Ticker", "Action"}.issubset(production_decisions.columns):
             production = production_decisions[["Ticker", "Action"]].copy()
