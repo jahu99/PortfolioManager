@@ -205,7 +205,13 @@ def save_buy_new_momentum_shadow(shadow, production_decisions):
             output["Production Action"].astype(str).str.upper().eq("BUY NEW")
         )
         output["BNM_Shadow_Selected"] = False
-        production_buy_new_count = int(output["Production BUY NEW"].sum())
+        production_buy_new_count = (
+            int(
+                production["Production Action"].astype(str).str.upper()
+                .eq("BUY NEW").sum()
+            )
+            if not production.empty else 0
+        )
         output["BNM_Selection_Target"] = production_buy_new_count
 
         # Compare like-for-like: select the same number of candidates as
