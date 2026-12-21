@@ -17,7 +17,7 @@ def _candidates():
                 "above200": True,
                 "trend": True,
                 "momentum": 0.30,
-                "volatility": 0.20,
+                "volatility": 0.30,
             },
             {
                 "decision_date": "2026-12-01",
