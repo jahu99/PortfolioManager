@@ -63,25 +63,25 @@ def build_raw_pipeline_candidates(
             trend = (close > frame["SMA200"]) & (frame["SMA50"] > frame["SMA200"])
             slope = frame["SMA50_SLOPE"] > 0
             liquid = frame["Volume"].rolling(20).mean() > 0
-            not_extended = frame["EXT50"].between(-2, 10)
-            healthy_rsi = frame["RSI"].between(45, 78)
+            not_extended = frame["EXT50"].between(-5, 15)
+            healthy_rsi = frame["RSI"].between(40, 80)
 
             # A: acceleration before requiring a mature, high absolute momentum score.
             accel = (
                 trend & slope & liquid & healthy_rsi & not_extended
-                & (frame["ACCEL5"] >= 0.5)
-                & (frame["RET5"].between(-1, 7))
-                & (frame["RET20"] <= 16)
-                & (frame["VOL_RATIO"] >= 1.0)
+                & (frame["ACCEL5"] >= 0.0)
+                & (frame["RET5"].between(-3, 10))
+                & (frame["RET20"] <= 20)
+                & (frame["VOL_RATIO"] >= 0.85)
             )
 
             # B: first close through a prior range high, with volume and trend confirmation.
             breakout = (
                 trend & slope & liquid & healthy_rsi & not_extended
                 & (close > frame["HIGH20_PRIOR"])
-                & (frame["VOL_RATIO"] >= 1.15)
-                & (frame["RET5"].between(-1, 9))
-                & (frame["RET20"] <= 18)
+                & (frame["VOL_RATIO"] >= 1.0)
+                & (frame["RET5"].between(-3, 12))
+                & (frame["RET20"] <= 25)
             )
 
             # Hybrid deliberately takes the union, then ranks a cross-sectional blend.
@@ -145,6 +145,9 @@ def rank_pipeline_candidates(raw: pd.DataFrame, slots: int = 3) -> dict[str, pd.
         if frame.empty:
             output[name] = pd.DataFrame()
             continue
+        # First qualifying trigger per ticker/pipeline prevents repeated re-entry.
+        frame = frame.sort_values(["Signal Date", "Ticker"], kind="mergesort")
+        frame = frame.drop_duplicates("Ticker", keep="first")
         ranked = frame.sort_values(
             ["Signal Date", *columns],
             ascending=[True, *ascending],
