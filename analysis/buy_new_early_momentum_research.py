@@ -41,10 +41,9 @@ def load_latest_run_baseline(db_path: Path) -> tuple[pd.DataFrame, pd.DataFrame]
         SELECT l.id AS audit_run_id, l.run_id, l.run_date, l.created_at,
                ad.id AS audit_decision_id, ad.recommendation_id,
                COALESCE(NULLIF(TRIM(ad.ticker), ''), r.ticker) AS ticker,
-               CASE WHEN r.id IS NOT NULL THEN DATE(r.date)
-                    ELSE l.run_date END AS signal_date,
-               CASE WHEN r.id IS NOT NULL THEN 'RECOMMENDATION_DATE'
-                    ELSE 'AUDIT_RUN_DATE_UNLINKED' END AS date_basis,
+               DATE(r.date) AS recommendation_date,
+               l.run_date AS signal_date,
+               'AUDIT_RUN_DATE' AS date_basis,
                ad.final_action
         FROM latest l
         JOIN audit_decisions ad ON ad.audit_run_id = l.id
@@ -58,6 +57,7 @@ def load_latest_run_baseline(db_path: Path) -> tuple[pd.DataFrame, pd.DataFrame]
         raise RuntimeError("No latest-run final BUY NEW decisions found.")
     rows["ticker"] = rows["ticker"].astype(str).str.strip().str.upper()
     rows["signal_date"] = pd.to_datetime(rows["signal_date"], errors="coerce")
+    rows["recommendation_date"] = pd.to_datetime(rows["recommendation_date"], errors="coerce")
     rows = rows.dropna(subset=["signal_date"])
     rows = rows[rows["ticker"].ne("") & rows["ticker"].ne("CASH")]
     raw_audit = rows.copy()
