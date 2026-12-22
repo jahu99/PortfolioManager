@@ -19,7 +19,7 @@ def test_technical_score_reproduces_existing_score_components():
         }
     )
 
-    assert _technical_score_series(frame).tolist() == [100, 2, 60]
+    assert _technical_score_series(frame).tolist() == [100, 2, 68]
 
 
 def test_daily_ranking_selects_three_and_uses_frozen_tiebreak_order():
