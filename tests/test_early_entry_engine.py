@@ -6,7 +6,12 @@ from analysis.early_entry_engine import (
     rank_daily_signals,
 )
 from analysis.scorer import score_stock
-from analysis.buy_new_pipeline_comparison import simulate_funded_portfolio
+from analysis.buy_new_pipeline_comparison import (
+    bootstrap_block_ci,
+    build_candidate_characteristic_diagnostics,
+    build_scorecard,
+    simulate_funded_portfolio,
+)
 
 
 def test_technical_score_reproduces_existing_score_components():
@@ -110,3 +115,60 @@ def test_funded_portfolio_uses_next_open_and_fixed_round_trip_cost():
     assert result["trades"] == 1
     assert result["ending_equity"] == pytest.approx(101600.0, abs=0.02)
     assert result["skipped_no_slot"] == 0
+
+
+
+def test_block_bootstrap_is_deterministic_and_respects_short_series():
+    values = pd.Series([1.0, -1.0, 2.0, -2.0, 3.0, -3.0] * 8)
+    first = bootstrap_block_ci(values, seed=7, reps=300, block_length=5)
+    second = bootstrap_block_ci(values, seed=7, reps=300, block_length=5)
+    assert first == second
+    assert first[0] < first[1]
+    low, high = bootstrap_block_ci(pd.Series([1.0]))
+    assert pd.isna(low) and pd.isna(high)
+
+
+def test_scorecard_uses_full_trading_calendar_not_only_signal_dates():
+    baseline = pd.DataFrame(
+        [{"Signal Date": "2026-01-05", "5D Net Return %": 1.0,
+          "10D Net Return %": 1.0, "20D Net Return %": 1.0,
+          "5D MAE %": -1.0, "10D MAE %": -1.0, "20D MAE %": -1.0}]
+    )
+    candidate = baseline.copy()
+    candidate["5D Net Return %"] = 2.0
+    candidate["10D Net Return %"] = 2.0
+    candidate["20D Net Return %"] = 2.0
+    calendar = pd.bdate_range("2026-01-05", periods=25).strftime("%Y-%m-%d").tolist()
+    scorecard, verdict = build_scorecard(
+        baseline, candidate, "2026-01-20", calendar
+    )
+    holdout = scorecard[scorecard["Segment"].eq("HOLDOUT")]
+    assert holdout["Trading Sessions"].eq(10).all()
+    assert verdict == "INSUFFICIENT EVIDENCE"
+
+
+def test_characteristic_diagnostics_report_buckets_without_tuning():
+    events = pd.DataFrame(
+        [{
+            "Score Improvement 5D": 12.0,
+            "Volume Participation": 1.3,
+            "Return 5D %": 3.0,
+            "Extension SMA50 %": 4.0,
+            "RSI": 55.0,
+            "Return 20D %": 4.0,
+            "5D Net Return %": 1.0,
+            "10D Net Return %": 2.0,
+            "20D Net Return %": 3.0,
+            "5D MAE %": -1.0,
+            "10D MAE %": -2.0,
+            "20D MAE %": -3.0,
+        }]
+    )
+    result = build_candidate_characteristic_diagnostics(events)
+    assert len(result) == 18
+    assert result["Trades"].sum() == 6
+    assert result.loc[
+        result["Feature"].eq("Score Improvement 5D")
+        & result["Bucket"].eq("10–14.99"),
+        "5D Mean Net %",
+    ].iloc[0] == 1.0
