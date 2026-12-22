@@ -17,6 +17,7 @@ def test_each_pipeline_selects_max_three_and_only_first_ticker_trigger():
             "Acceleration Score": score, "Breakout Score": score,
             "Hybrid Score": score, "ACCEL5": score, "VOL_RATIO": 1.2,
             "BREAK20": score, "SMA50_SLOPE": 1.0,
+            "Extension Penalty": 0.2,
         })
     # A later event for AAA must not create a repeat entry.
     repeat = dict(rows[0])
