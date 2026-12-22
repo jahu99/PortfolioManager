@@ -87,6 +87,7 @@ the existing AI decision test harness.
 from __future__ import annotations
 
 from typing import Any
+import sqlite3
 
 import pandas as pd
 
@@ -5493,7 +5494,7 @@ def generate_final_portfolio_decisions(
                     "BUY NEW QUALIFICATION-AGE SHADOW CAPTURE:",
                     empty_capture,
                 )
-            except Exception as shadow_capture_error:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError) as shadow_capture_error:
                 print(
                     "BUY NEW QUALIFICATION-AGE SHADOW CAPTURE FAILED:",
                     type(shadow_capture_error).__name__,
@@ -6325,7 +6326,7 @@ def generate_final_portfolio_decisions(
                 f"shadow-only governed={shadow_capture['shadow_only_governed_count']};",
                 f"shadow tickers={shadow_capture['shadow_selected_tickers']}",
             )
-        except Exception as shadow_capture_error:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError) as shadow_capture_error:
             print(
                 "BUY NEW QUALIFICATION-AGE SHADOW CAPTURE FAILED:",
                 type(shadow_capture_error).__name__,
@@ -6338,7 +6339,7 @@ def generate_final_portfolio_decisions(
                     audit_run_id=audit_run_id,
                     capture_status="INCOMPLETE",
                 )
-            except Exception as marker_error:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError) as marker_error:
                 print(
                     "BUY NEW QUALIFICATION-AGE INCOMPLETE MARKER FAILED:",
                     type(marker_error).__name__,
