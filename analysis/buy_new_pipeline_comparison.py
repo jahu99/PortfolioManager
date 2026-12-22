@@ -252,6 +252,7 @@ def daily_returns(events: pd.DataFrame, dates: list[str], horizon: int) -> pd.Se
 def build_scorecard(
     baseline: pd.DataFrame,
     candidate: pd.DataFrame,
+    holdout_start_date: str,
 ) -> tuple[pd.DataFrame, str]:
     if baseline.empty:
         raise RuntimeError("No baseline BUY NEW rows to compare")
@@ -259,8 +260,7 @@ def build_scorecard(
     if len(all_dates) < 10:
         raise RuntimeError(f"Insufficient signal-date coverage: {len(all_dates)} dates")
 
-    split_at = max(1, int(len(all_dates) * 0.70))
-    holdout_dates = all_dates[split_at:]
+    holdout_dates = [date for date in all_dates if date >= holdout_start_date]
     if not holdout_dates:
         raise RuntimeError("No chronological holdout dates available")
 
@@ -359,17 +359,14 @@ def main():
     candidate.to_csv(args.output_dir / "buy_new_early_entry_events.csv", index=False)
     scorecard.to_csv(args.output_dir / "buy_new_pipeline_scorecard.csv", index=False)
 
-    print("
-COHORT COUNTS")
+    print("\nCOHORT COUNTS")
     print(f"Existing BUY NEW events evaluated: {len(baseline)}")
     print(f"Early-entry selections evaluated: {len(candidate)}")
     print(f"Existing signal dates: {baseline['Signal Date'].nunique()}")
     print(f"Early-entry signal dates: {candidate['Signal Date'].nunique()}")
-    print("
-SCORECARD")
+    print("\nSCORECARD")
     print(scorecard.round(3).to_string(index=False))
-    print(f"
-VERDICT: {verdict}")
+    print(f"\nVERDICT: {verdict}")
     print(f"Reports: {args.output_dir}")
 
 
