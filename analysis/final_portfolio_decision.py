@@ -91,6 +91,11 @@ from typing import Any
 import pandas as pd
 
 
+from analysis.buy_new_qualification_age_shadow import (
+    record_buy_new_shadow_capture,
+)
+
+
 # ============================================================
 # AGREED AI DECISION CHAIN
 # ============================================================
@@ -5329,6 +5334,8 @@ def generate_final_portfolio_decisions(
     recommendation_intelligence=None,
     learning_ticker_horizon_performance=None,
     market_intelligence=None,
+    buy_new_shadow_candidates=None,
+    buy_new_signal_date=None,
     **kwargs,
 ):
     """
@@ -5365,6 +5372,14 @@ def generate_final_portfolio_decisions(
 
     The audit layer is observational only and must never alter the
     decision produced by the governed AI chain.
+
+    Qualification-age shadow
+    ------------------------
+    When an untruncated shadow candidate set and signal date are
+    supplied, additional candidates pass through the same deterministic
+    governance chain. Shadow-only rows are captured before slot selection
+    and excluded from production slot selection, LLM review and audit
+    output. The age-first ranking is persisted for research only.
     """
 
     MAX_FINAL_BUY_NEW_DECISIONS = 3
@@ -5376,7 +5391,114 @@ def generate_final_portfolio_decisions(
         buy_new_candidates=buy_new_candidates,
     )
 
+    # Preserve the exact production shortlist. The untruncated
+    # candidate set is processed only to establish the complete
+    # governed pre-slot shadow pool; shadow-only rows are removed
+    # before production slot selection, LLM review and audit output.
+    production_tickers = {
+        get_ticker(row).upper()
+        for row in population
+        if get_ticker(row)
+    }
+    shadow_only_tickers = set()
+    shadow_input_available = (
+        bool(buy_new_signal_date)
+        and isinstance(buy_new_shadow_candidates, pd.DataFrame)
+    )
+    production_candidate_tickers = set()
+
+    if shadow_input_available:
+        shadow_candidate_tickers = set()
+
+        if (
+            not buy_new_shadow_candidates.empty
+            and "Ticker" not in buy_new_shadow_candidates.columns
+        ):
+            shadow_input_available = False
+            print(
+                "BUY NEW QUALIFICATION-AGE SHADOW INPUT INCOMPLETE:",
+                "untruncated candidate frame has no Ticker column.",
+            )
+
+        if (
+            isinstance(buy_new_candidates, pd.DataFrame)
+            and not buy_new_candidates.empty
+            and "Ticker" in buy_new_candidates.columns
+        ):
+            production_candidate_tickers = {
+                safe_text(value).upper()
+                for value in buy_new_candidates["Ticker"]
+                if safe_text(value)
+            }
+
+        if (
+            not buy_new_shadow_candidates.empty
+            and "Ticker" in buy_new_shadow_candidates.columns
+        ):
+            shadow_candidate_tickers = {
+                safe_text(value).upper()
+                for value in buy_new_shadow_candidates["Ticker"]
+                if safe_text(value)
+            }
+
+        missing_from_shadow = (
+            production_candidate_tickers - shadow_candidate_tickers
+        )
+        if missing_from_shadow:
+            shadow_input_available = False
+            print(
+                "BUY NEW QUALIFICATION-AGE SHADOW INPUT INCOMPLETE:",
+                "full candidate set omitted production candidates:",
+                sorted(missing_from_shadow),
+            )
+
+    if shadow_input_available:
+        shadow_population = build_eligible_population(
+            portfolio_summary=portfolio_summary,
+            portfolio_decisions=portfolio_decisions,
+            capital_allocation=capital_allocation,
+            buy_new_candidates=buy_new_shadow_candidates,
+        )
+
+        for shadow_row in shadow_population:
+            shadow_ticker = get_ticker(shadow_row).upper()
+            if shadow_ticker and shadow_ticker not in production_tickers:
+                population.append(shadow_row)
+                shadow_only_tickers.add(shadow_ticker)
+
     if not population:
+        if buy_new_signal_date:
+            try:
+                empty_capture = record_buy_new_shadow_capture(
+                    signal_date=buy_new_signal_date,
+                    candidates=[],
+                    audit_run_id=None,
+                    input_candidate_count=(
+                        len(buy_new_shadow_candidates)
+                        if shadow_input_available
+                        else None
+                    ),
+                    production_shortlist_count=(
+                        len(buy_new_candidates)
+                        if isinstance(buy_new_candidates, pd.DataFrame)
+                        else None
+                    ),
+                    capture_status=(
+                        "COMPLETE"
+                        if shadow_input_available
+                        else "INCOMPLETE"
+                    ),
+                )
+                print(
+                    "BUY NEW QUALIFICATION-AGE SHADOW CAPTURE:",
+                    empty_capture,
+                )
+            except Exception as shadow_capture_error:
+                print(
+                    "BUY NEW QUALIFICATION-AGE SHADOW CAPTURE FAILED:",
+                    type(shadow_capture_error).__name__,
+                    str(shadow_capture_error),
+                )
 
         print(
             "FINAL PORTFOLIO DECISION POPULATION: 0"
@@ -5943,6 +6065,42 @@ def generate_final_portfolio_decisions(
             result
         )
 
+    # Snapshot the full governed BUY NEW pool before the
+    # production three-slot selection. Shadow-only candidates
+    # are then removed from the production result and audit chain.
+    shadow_pool_results = [
+        dict(result)
+        for result in results
+        if not safe_bool(
+            result.get("Existing Holding", False)
+        )
+        and upper_text(
+            result.get("Final Action", ""),
+            "",
+        ) == "BUY NEW"
+    ]
+    for shadow_row in shadow_pool_results:
+        shadow_ticker = safe_text(
+            shadow_row.get("Ticker", "")
+        ).upper()
+        shadow_row["Production Shortlist Member"] = (
+            shadow_ticker in production_candidate_tickers
+        )
+
+    if shadow_only_tickers:
+        results = [
+            result
+            for result in results
+            if safe_text(result.get("Ticker", "")).upper()
+            not in shadow_only_tickers
+        ]
+        audit_records = [
+            record
+            for record in audit_records
+            if safe_text(record.get("ticker", "")).upper()
+            not in shadow_only_tickers
+        ]
+
     # --------------------------------------------------------
     # Portfolio-level BUY NEW slot selection.
     #
@@ -6125,6 +6283,67 @@ def generate_final_portfolio_decisions(
         ] = result[
             "Final Reason"
         ]
+
+    if buy_new_signal_date:
+        baseline_slot_positions = {
+            safe_text(result.get("Ticker", "")).upper(): position
+            for position, result in enumerate(
+                buy_new_results,
+                start=1,
+            )
+            if position <= MAX_FINAL_BUY_NEW_DECISIONS
+            and safe_text(result.get("Ticker", "")).strip()
+        }
+        try:
+            shadow_capture = record_buy_new_shadow_capture(
+                signal_date=buy_new_signal_date,
+                candidates=shadow_pool_results,
+                baseline_selected_tickers=selected_buy_new_tickers,
+                baseline_slot_positions=baseline_slot_positions,
+                audit_run_id=audit_run_id,
+                input_candidate_count=(
+                    len(buy_new_shadow_candidates)
+                    if shadow_input_available
+                    else None
+                ),
+                production_shortlist_count=(
+                    len(buy_new_candidates)
+                    if isinstance(buy_new_candidates, pd.DataFrame)
+                    else None
+                ),
+                capture_status=(
+                    "COMPLETE"
+                    if shadow_input_available
+                    else "INCOMPLETE"
+                ),
+            )
+            print(
+                "BUY NEW QUALIFICATION-AGE SHADOW CAPTURE:",
+                f"{shadow_capture['candidate_count']} governed candidates;",
+                f"baseline selected={shadow_capture['baseline_selected_count']};",
+                f"shadow selected={shadow_capture['shadow_selected_count']};",
+                f"shadow-only governed={shadow_capture['shadow_only_governed_count']};",
+                f"shadow tickers={shadow_capture['shadow_selected_tickers']}",
+            )
+        except Exception as shadow_capture_error:
+            print(
+                "BUY NEW QUALIFICATION-AGE SHADOW CAPTURE FAILED:",
+                type(shadow_capture_error).__name__,
+                str(shadow_capture_error),
+            )
+            try:
+                record_buy_new_shadow_capture(
+                    signal_date=buy_new_signal_date,
+                    candidates=None,
+                    audit_run_id=audit_run_id,
+                    capture_status="INCOMPLETE",
+                )
+            except Exception as marker_error:
+                print(
+                    "BUY NEW QUALIFICATION-AGE INCOMPLETE MARKER FAILED:",
+                    type(marker_error).__name__,
+                    str(marker_error),
+                )
 
     # --------------------------------------------------------
     # LLM REVIEW AND FINAL RECONCILIATION.
