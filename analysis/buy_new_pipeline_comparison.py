@@ -323,13 +323,90 @@ def build_portfolio_scorecard(baseline, candidate, histories, slots, initial_cap
     return pd.DataFrame(rows)
 
 
-def bootstrap_mean_ci(values: pd.Series, seed: int = 42, reps: int = 3000):
-    clean = pd.to_numeric(values, errors="coerce").dropna().to_numpy()
-    if len(clean) < 2:
+def bootstrap_block_ci(
+    values: pd.Series,
+    seed: int = 42,
+    reps: int = 3000,
+    block_length: int = 20,
+):
+    """Circular moving-block bootstrap preserving short-run return dependence."""
+    clean = pd.to_numeric(values, errors="coerce").dropna().to_numpy(dtype=float)
+    n = len(clean)
+    if n < 2:
         return np.nan, np.nan
+    block_length = max(1, min(int(block_length), n))
     rng = np.random.default_rng(seed)
-    samples = rng.choice(clean, size=(reps, len(clean)), replace=True).mean(axis=1)
-    return float(np.quantile(samples, 0.025)), float(np.quantile(samples, 0.975))
+    blocks_needed = int(np.ceil(n / block_length))
+    samples = np.empty((reps, n), dtype=float)
+    offsets = np.arange(block_length)
+    for i in range(reps):
+        starts = rng.integers(0, n, size=blocks_needed)
+        indices = np.concatenate(
+            [(start + offsets) % n for start in starts]
+        )[:n]
+        samples[i] = clean[indices]
+    means = samples.mean(axis=1)
+    return float(np.quantile(means, 0.025)), float(np.quantile(means, 0.975))
+
+
+def build_candidate_characteristic_diagnostics(events: pd.DataFrame) -> pd.DataFrame:
+    """Descriptive outcome breakdowns; not a threshold-optimisation procedure."""
+    if events.empty:
+        return pd.DataFrame()
+    definitions = {
+        "Score Improvement 5D": [
+            ("8–9.99", lambda s: s.ge(8) & s.lt(10)),
+            ("10–14.99", lambda s: s.ge(10) & s.lt(15)),
+            ("15+", lambda s: s.ge(15)),
+        ],
+        "Volume Participation": [
+            ("1.05–1.19", lambda s: s.ge(1.05) & s.lt(1.2)),
+            ("1.20–1.49", lambda s: s.ge(1.2) & s.lt(1.5)),
+            ("1.50+", lambda s: s.ge(1.5)),
+        ],
+        "Return 5D %": [
+            ("0–1.99", lambda s: s.ge(0) & s.lt(2)),
+            ("2–4.99", lambda s: s.ge(2) & s.lt(5)),
+            ("5–8", lambda s: s.ge(5) & s.le(8)),
+        ],
+        "Extension SMA50 %": [
+            ("0–2.99", lambda s: s.lt(3)),
+            ("3–5.99", lambda s: s.ge(3) & s.lt(6)),
+            ("6–8", lambda s: s.ge(6) & s.le(8)),
+        ],
+        "RSI": [
+            ("40–49.99", lambda s: s.ge(40) & s.lt(50)),
+            ("50–59.99", lambda s: s.ge(50) & s.lt(60)),
+            ("60–75", lambda s: s.ge(60) & s.le(75)),
+        ],
+        "Return 20D %": [
+            ("≤0", lambda s: s.le(0)),
+            ("0.01–5", lambda s: s.gt(0) & s.le(5)),
+            (">5–12", lambda s: s.gt(5) & s.le(12)),
+        ],
+    }
+    rows = []
+    for feature, buckets in definitions.items():
+        values = pd.to_numeric(events[feature], errors="coerce")
+        for bucket, predicate in buckets:
+            subset = events.loc[predicate(values)]
+            row = {"Feature": feature, "Bucket": bucket, "Trades": len(subset)}
+            for horizon in HORIZONS:
+                returns = pd.to_numeric(
+                    subset.get(f"{horizon}D Net Return %", pd.Series(dtype=float)),
+                    errors="coerce",
+                ).dropna()
+                row[f"{horizon}D Mean Net %"] = float(returns.mean()) if len(returns) else np.nan
+                row[f"{horizon}D Win Rate %"] = (
+                    float((returns > 0).mean() * 100) if len(returns) else np.nan
+                )
+                mae = pd.to_numeric(
+                    subset.get(f"{horizon}D MAE %", pd.Series(dtype=float)),
+                    errors="coerce",
+                ).dropna()
+                row[f"{horizon}D Mean MAE %"] = float(mae.mean()) if len(mae) else np.nan
+            rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def daily_returns(events: pd.DataFrame, dates: list[str], horizon: int) -> pd.Series:
@@ -348,10 +425,11 @@ def build_scorecard(
     baseline: pd.DataFrame,
     candidate: pd.DataFrame,
     holdout_start_date: str,
+    evaluation_dates: list[str],
 ) -> tuple[pd.DataFrame, str]:
     if baseline.empty:
         raise RuntimeError("No baseline BUY NEW rows to compare")
-    all_dates = sorted(set(baseline["Signal Date"]) | set(candidate.get("Signal Date", [])))
+    all_dates = sorted(set(evaluation_dates))
     if len(all_dates) < 10:
         raise RuntimeError(f"Insufficient signal-date coverage: {len(all_dates)} dates")
 
@@ -369,13 +447,13 @@ def build_scorecard(
             base_daily = daily_returns(base_seg, dates, horizon)
             cand_daily = daily_returns(cand_seg, dates, horizon)
             excess = cand_daily - base_daily
-            ci_low, ci_high = bootstrap_mean_ci(excess)
+            ci_low, ci_high = bootstrap_block_ci(excess, block_length=20)
             metrics.append({
                 "Segment": segment,
                 "Horizon": f"{horizon}D",
                 "Existing Trades": int(b.count()),
                 "New Trades": int(c.count()),
-                "Signal Dates": len(dates),
+                "Trading Sessions": len(dates),
                 "Existing Mean Net %": float(b.mean()) if len(b) else np.nan,
                 "New Mean Net %": float(c.mean()) if len(c) else np.nan,
                 "Existing Win Rate %": float((b > 0).mean() * 100) if len(b) else np.nan,
@@ -440,7 +518,14 @@ def main():
         histories, args.start_date, args.end_date, args.slots
     )
 
-    baseline_raw = cap_daily_events(baseline_raw, args.slots)
+    # These are already authoritative FINAL_PORTFOLIO_DECISION BUY NEW rows.
+    # Do not re-cap or alphabetically discard any: preserve the production ledger.
+    daily_baseline_counts = baseline_raw.groupby("Signal Date").size()
+    over_cap_dates = int((daily_baseline_counts > args.slots).sum())
+    print(
+        f"Baseline governance check: max final BUY NEW/date="
+        f"{int(daily_baseline_counts.max())}; dates above {args.slots} slots={over_cap_dates}"
+    )
     baseline = evaluate_events(baseline_raw, histories)
     candidate = evaluate_events(candidate_raw, histories)
 
@@ -449,9 +534,17 @@ def main():
     if candidate.empty:
         raise RuntimeError("Early-entry engine produced no selected candidates")
 
+    evaluation_dates = sorted({
+        pd.Timestamp(date).strftime("%Y-%m-%d")
+        for frame in histories.values()
+        for date in frame.index
+        if (not args.start_date or pd.Timestamp(date) >= pd.Timestamp(args.start_date))
+        and (not args.end_date or pd.Timestamp(date) <= pd.Timestamp(args.end_date))
+    })
     scorecard, verdict = build_scorecard(
-        baseline, candidate, args.holdout_start_date
+        baseline, candidate, args.holdout_start_date, evaluation_dates
     )
+    characteristic_diagnostics = build_candidate_characteristic_diagnostics(candidate)
     portfolio_scorecard = build_portfolio_scorecard(
         baseline, candidate, histories, args.slots
     )
@@ -463,17 +556,24 @@ def main():
         args.output_dir / "buy_new_pipeline_funded_portfolio_scorecard.csv",
         index=False,
     )
+    characteristic_diagnostics.to_csv(
+        args.output_dir / "buy_new_candidate_characteristic_diagnostics.csv",
+        index=False,
+    )
 
     print("\nCOHORT COUNTS")
     print(f"Existing BUY NEW events evaluated: {len(baseline)}")
     print(f"Early-entry selections evaluated: {len(candidate)}")
     print(f"Existing signal dates: {baseline['Signal Date'].nunique()}")
     print(f"Early-entry signal dates: {candidate['Signal Date'].nunique()}")
+    print(f"Evaluation trading sessions: {len(evaluation_dates)}")
     print("\nSCORECARD")
     print(scorecard.round(3).to_string(index=False))
     print(f"\nVERDICT: {verdict}")
     print("\nFUNDED PORTFOLIO SCORECARD")
     print(portfolio_scorecard.round(3).to_string(index=False))
+    print("\nEARLY-ENTRY CHARACTERISTIC DIAGNOSTICS")
+    print(characteristic_diagnostics.round(3).to_string(index=False))
     print("NOTE: simplified fixed-slot ledger; it is not the production capital allocator.")
     print(f"Reports: {args.output_dir}")
 
