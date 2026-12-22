@@ -1367,7 +1367,7 @@ def main():
                 len(buy_new_shadow_candidates),
                 "eligible candidates before the production top-15 limit.",
             )
-        except Exception as shadow_selection_error:
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError) as shadow_selection_error:
             buy_new_shadow_candidates = None
             print(
                 "BUY NEW QUALIFICATION-AGE SHADOW INPUT INCOMPLETE:",
