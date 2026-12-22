@@ -229,14 +229,6 @@ def make_candidate_events(
 
 
 
-def cap_daily_events(events: pd.DataFrame, slots: int) -> pd.DataFrame:
-    """Apply the same maximum number of new selections per signal date."""
-    if events.empty:
-        return events.copy()
-    order = ["Signal Date", "Daily Rank", "Ticker"] if "Daily Rank" in events.columns else ["Signal Date", "Ticker"]
-    return events.sort_values(order, kind="mergesort").groupby("Signal Date", sort=False).head(int(slots)).copy()
-
-
 def simulate_funded_portfolio(events, histories, horizon, slots=3, initial_capital=100000.0):
     """Fixed-capital ledger: next-session Open entry, horizon Close exit, 20bp round-trip cost."""
     if events.empty or slots < 1:
