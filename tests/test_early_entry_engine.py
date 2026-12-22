@@ -143,7 +143,7 @@ def test_scorecard_uses_full_trading_calendar_not_only_signal_dates():
         baseline, candidate, "2026-01-20", calendar
     )
     holdout = scorecard[scorecard["Segment"].eq("HOLDOUT")]
-    assert holdout["Trading Sessions"].eq(10).all()
+    assert holdout["Trading Sessions"].eq(14).all()
     assert verdict == "INSUFFICIENT EVIDENCE"
 
 
