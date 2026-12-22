@@ -433,8 +433,5 @@ def record_buy_new_shadow_capture(
                 for row in ranked[:SHADOW_SLOT_LIMIT]
             ],
         }
-    except Exception:
-        conn.rollback()
-        raise
     finally:
         conn.close()
