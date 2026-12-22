@@ -84,6 +84,7 @@ def main():
     parser.add_argument("--start-date", default="2026-06-01")
     parser.add_argument("--end-date", default=None)
     parser.add_argument("--slots", type=int, default=3)
+    parser.add_argument("--cooldown-sessions", type=int, default=20)
     args = parser.parse_args()
 
     histories = load_price_cache(args.cache_dir)
@@ -99,10 +100,20 @@ def main():
     raw_candidates = build_raw_pipeline_candidates(
         histories, start_date=args.start_date, end_date=args.end_date
     )
-    ranked = rank_pipeline_candidates(raw_candidates, slots=args.slots)
+    ranked = rank_pipeline_candidates(
+        raw_candidates, slots=args.slots,
+        cooldown_sessions=args.cooldown_sessions,
+    )
+    ranked_no_cooldown = rank_pipeline_candidates(
+        raw_candidates, slots=args.slots, cooldown_sessions=0,
+    )
     evaluated = {
         name: evaluate_pipeline(events, histories)
         for name, events in ranked.items()
+    }
+    evaluated_no_cooldown = {
+        name: evaluate_pipeline(events, histories)
+        for name, events in ranked_no_cooldown.items()
     }
 
     # Comparison uses a common trading-session calendar; a date without a signal is cash/zero.
@@ -118,6 +129,18 @@ def main():
     for horizon in HORIZONS:
         result = simulate_funded_portfolio(baseline, histories, horizon, args.slots)
         portfolio_rows.append({"Pipeline": "EXISTING_BUY_NEW", "Horizon": horizon, **result})
+
+    cooldown_diagnostics = []
+    for name, events in ranked.items():
+        no_cooldown = ranked_no_cooldown[name]
+        cooldown_diagnostics.append({
+            "Pipeline": name,
+            "No Cooldown Selections": len(no_cooldown),
+            "Cooldown Selections": len(events),
+            "Selections Removed By Cooldown": len(no_cooldown) - len(events),
+            "No Cooldown Unique Tickers": no_cooldown["Ticker"].nunique() if not no_cooldown.empty else 0,
+            "Cooldown Unique Tickers": events["Ticker"].nunique() if not events.empty else 0,
+        })
 
     baseline_keys = set(zip(baseline.get("Ticker", []), baseline.get("Signal Date", [])))
     for name, events in evaluated.items():
@@ -156,6 +179,13 @@ def main():
             portfolio_rows.append({
                 "Pipeline": name, "Horizon": horizon, **result,
             })
+            no_cooldown_result = simulate_funded_portfolio(
+                evaluated_no_cooldown[name], histories, horizon, args.slots
+            )
+            portfolio_rows.append({
+                "Pipeline": f"{name}_NO_COOLDOWN",
+                "Horizon": horizon, **no_cooldown_result,
+            })
 
     # Keep the chronological holdout separate; do not tune on these dates.
     holdout_start = "2026-11-25"
@@ -193,6 +223,12 @@ def main():
     raw_candidates.to_csv(args.output_dir / "early_momentum_raw_candidates.csv", index=False)
     for name, frame in evaluated.items():
         frame.to_csv(args.output_dir / f"{name.lower()}_selected_events.csv", index=False)
+        evaluated_no_cooldown[name].to_csv(
+            args.output_dir / f"{name.lower()}_no_cooldown_events.csv", index=False
+        )
+    pd.DataFrame(cooldown_diagnostics).to_csv(
+        args.output_dir / "cooldown_selection_diagnostics.csv", index=False
+    )
     pd.DataFrame(overlap_rows).to_csv(args.output_dir / "selection_replacement_diagnostics.csv", index=False)
     pd.DataFrame(summary).to_csv(args.output_dir / "pipeline_return_comparison.csv", index=False)
     pd.DataFrame(portfolio_rows).to_csv(args.output_dir / "funded_portfolio_comparison.csv", index=False)
@@ -207,6 +243,11 @@ def main():
           f"{int((baseline_raw.groupby('Signal Date').size() > args.slots).sum())}")
     print(f"Readable price histories: {len(histories)}")
     print(f"Raw candidate ticker/date rows: {len(raw_candidates)}")
+    print(f"Raw candidate unique tickers: {raw_candidates['Ticker'].nunique() if not raw_candidates.empty else 0}")
+    print(f"Raw candidate signal dates: {raw_candidates['Signal Date'].nunique() if not raw_candidates.empty else 0}")
+    print(f"Re-entry cooldown: {args.cooldown_sessions} trading sessions")
+    print("\nCOOLDOWN DIAGNOSTICS (zero cooldown vs configured cooldown)")
+    print(pd.DataFrame(cooldown_diagnostics).to_string(index=False))
     print("\nSELECTION REPLACEMENT")
     print(pd.DataFrame(overlap_rows).round(2).to_string(index=False))
     print("\nRETURN COMPARISON")
