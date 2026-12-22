@@ -209,7 +209,7 @@ def rank_pipeline_candidates(
             if cooldown_sessions:
                 eligible = daily[daily["Ticker"].map(
                     lambda ticker: current_session - last_selected_session.get(str(ticker), -10**9)
-                    >= cooldown_sessions
+                    > cooldown_sessions
                 )]
             else:
                 eligible = daily
