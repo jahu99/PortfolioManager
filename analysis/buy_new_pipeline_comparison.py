@@ -28,7 +28,7 @@ DEFAULT_OUTPUT = ROOT / "reports" / "research"
 COST_PER_ROUND_TRIP_PCT = 0.20
 HORIZONS = (5, 10, 20)
 MIN_HOLDOUT_DATES = 15
-MIN_HOLDOUT_TRADES_PER_PIPELINE = 20
+MIN_HOLDOUT_TRADES_PER_PIPELINE = 20\nDEFAULT_START_DATE = "2026-06-01"\nDEFAULT_HOLDOUT_START_DATE = "2026-11-25"
 
 
 def parse_args():
@@ -36,7 +36,7 @@ def parse_args():
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--start-date", default=None)
+    parser.add_argument("--start-date", default=DEFAULT_START_DATE)\n    parser.add_argument("--holdout-start-date", default=DEFAULT_HOLDOUT_START_DATE)
     parser.add_argument("--end-date", default=None)
     parser.add_argument("--slots", type=int, default=3)
     return parser.parse_args()
@@ -321,7 +321,7 @@ def main():
     print("BUY NEW PIPELINE SIDE-BY-SIDE HISTORICAL TEST")
     print(f"Database: {args.db}")
     print(f"Price cache: {args.cache_dir}")
-    print(f"Round-trip cost: {COST_PER_ROUND_TRIP_PCT:.2f}%")
+    print(f"Round-trip cost: {COST_PER_ROUND_TRIP_PCT:.2f}%")\n    print(f"Historical start: {args.start_date}")\n    print(f"Untouched holdout start: {args.holdout_start_date}")
 
     histories = load_price_cache(args.cache_dir)
     print(f"Readable ticker histories: {len(histories)}")
@@ -346,7 +346,7 @@ def main():
     if candidate.empty:
         raise RuntimeError("Early-entry engine produced no selected candidates")
 
-    scorecard, verdict = build_scorecard(baseline, candidate)
+    scorecard, verdict = build_scorecard(\n        baseline, candidate, args.holdout_start_date\n    )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     baseline.to_csv(args.output_dir / "buy_new_existing_events.csv", index=False)
     candidate.to_csv(args.output_dir / "buy_new_early_entry_events.csv", index=False)
