@@ -115,7 +115,7 @@ def load_existing_buy_new(db_path: Path) -> pd.DataFrame:
             SELECT
                 ad.recommendation_id AS recommendation_id,
                 {ticker_expr} AS ticker,
-                DATE(ad.created_at) AS signal_date,
+                DATE(r.date) AS signal_date,
                 ad.final_action AS final_action
             FROM audit_decisions ad
             JOIN recommendations r
@@ -228,6 +228,99 @@ def make_candidate_events(
     return ranked
 
 
+
+def cap_daily_events(events: pd.DataFrame, slots: int) -> pd.DataFrame:
+    """Apply the same maximum number of new selections per signal date."""
+    if events.empty:
+        return events.copy()
+    order = ["Signal Date", "Daily Rank", "Ticker"] if "Daily Rank" in events.columns else ["Signal Date", "Ticker"]
+    return events.sort_values(order, kind="mergesort").groupby("Signal Date", sort=False).head(int(slots)).copy()
+
+
+def simulate_funded_portfolio(events, histories, horizon, slots=3, initial_capital=100000.0):
+    """Fixed-capital ledger: next-session Open entry, horizon Close exit, 20bp round-trip cost."""
+    if events.empty or slots < 1:
+        return {"trades": 0, "total_return_pct": np.nan, "max_drawdown_pct": np.nan,
+                "ending_equity": np.nan, "skipped_no_slot": 0, "skipped_no_cash": 0}
+    calendars = sorted({pd.Timestamp(d) for frame in histories.values() for d in frame.index})
+    calendar_set = set(calendars)
+    schedule = {}
+    for row in events.to_dict("records"):
+        entry_date = pd.Timestamp(row.get("Entry Date"))
+        if pd.notna(entry_date) and entry_date in calendar_set:
+            schedule.setdefault(entry_date, []).append(row)
+    cash = float(initial_capital)
+    slot_value = float(initial_capital) / int(slots)
+    positions, equity_rows = [], []
+    completed = skipped_no_slot = skipped_no_cash = 0
+    for date in calendars:
+        remaining = []
+        for pos in positions:
+            if pos["exit_date"] <= date:
+                close = float(histories[pos["ticker"]].loc[pos["exit_date"], "Close"])
+                proceeds = pos["shares"] * close
+                cash += proceeds - pos["notional"] * COST_PER_ROUND_TRIP_PCT / 100.0
+                completed += 1
+            else:
+                remaining.append(pos)
+        positions = remaining
+        todays = sorted(schedule.get(date, []), key=lambda r: (int(r.get("Daily Rank", 999999)), str(r.get("Ticker", ""))))
+        for row in todays:
+            if len(positions) >= slots:
+                skipped_no_slot += 1
+                continue
+            ticker = str(row["Ticker"]).upper()
+            history = histories.get(ticker)
+            if history is None or date not in history.index:
+                continue
+            dates = pd.DatetimeIndex(history.index)
+            entry_pos = int(dates.get_loc(date))
+            exit_pos = entry_pos + int(horizon) - 1
+            if exit_pos >= len(history):
+                continue
+            entry_price = float(history.iloc[entry_pos]["Open"])
+            if not np.isfinite(entry_price) or entry_price <= 0:
+                continue
+            notional = min(slot_value, cash)
+            if notional <= 0:
+                skipped_no_cash += 1
+                continue
+            cash -= notional
+            positions.append({"ticker": ticker, "shares": notional / entry_price,
+                              "notional": notional, "exit_date": pd.Timestamp(dates[exit_pos])})
+        market_value = 0.0
+        for pos in positions:
+            hist = histories[pos["ticker"]]
+            available = hist.loc[hist.index <= date]
+            if not available.empty:
+                market_value += pos["shares"] * float(available.iloc[-1]["Close"])
+        equity_rows.append((date, cash + market_value))
+    if not equity_rows:
+        return {"trades": completed, "total_return_pct": np.nan, "max_drawdown_pct": np.nan,
+                "ending_equity": np.nan, "skipped_no_slot": skipped_no_slot,
+                "skipped_no_cash": skipped_no_cash}
+    equity = pd.Series([v for _, v in equity_rows], index=[d for d, _ in equity_rows], dtype=float)
+    dd = equity / equity.cummax() - 1
+    return {"trades": completed, "total_return_pct": (equity.iloc[-1] / initial_capital - 1) * 100,
+            "max_drawdown_pct": float(dd.min() * 100), "ending_equity": float(equity.iloc[-1]),
+            "skipped_no_slot": skipped_no_slot, "skipped_no_cash": skipped_no_cash}
+
+
+def build_portfolio_scorecard(baseline, candidate, histories, slots, initial_capital=100000.0):
+    rows = []
+    for horizon in HORIZONS:
+        for label, events in (("EXISTING_BUY_NEW", baseline), ("EARLY_ENTRY", candidate)):
+            result = simulate_funded_portfolio(events, histories, horizon, slots, initial_capital)
+            rows.append({"Pipeline": label, "Exit Horizon Sessions": horizon,
+                         "Initial Capital": initial_capital, "Concurrent Position Slots": slots,
+                         "Completed Trades": result["trades"], "Ending Equity": result["ending_equity"],
+                         "Total Return %": result["total_return_pct"],
+                         "Maximum Drawdown %": result["max_drawdown_pct"],
+                         "Skipped - No Free Slot": result["skipped_no_slot"],
+                         "Skipped - Insufficient Cash": result["skipped_no_cash"]})
+    return pd.DataFrame(rows)
+
+
 def bootstrap_mean_ci(values: pd.Series, seed: int = 42, reps: int = 3000):
     clean = pd.to_numeric(values, errors="coerce").dropna().to_numpy()
     if len(clean) < 2:
@@ -330,6 +423,8 @@ def main():
 
     histories = load_price_cache(args.cache_dir)
     print(f"Readable ticker histories: {len(histories)}")
+    print("UNIVERSE LIMITATION: current local cache only; historical constituents/delistings are not established.")
+    print("PORTFOLIO MODEL: $100,000 initial capital; equal slot sizing; maximum concurrent slots; next-session Open entry; fixed-horizon Close exit.")
     if not histories:
         raise RuntimeError("No usable parquet price histories found")
 
@@ -343,6 +438,7 @@ def main():
         histories, args.start_date, args.end_date, args.slots
     )
 
+    baseline_raw = cap_daily_events(baseline_raw, args.slots)
     baseline = evaluate_events(baseline_raw, histories)
     candidate = evaluate_events(candidate_raw, histories)
 
@@ -354,10 +450,17 @@ def main():
     scorecard, verdict = build_scorecard(
         baseline, candidate, args.holdout_start_date
     )
+    portfolio_scorecard = build_portfolio_scorecard(
+        baseline, candidate, histories, args.slots
+    )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     baseline.to_csv(args.output_dir / "buy_new_existing_events.csv", index=False)
     candidate.to_csv(args.output_dir / "buy_new_early_entry_events.csv", index=False)
-    scorecard.to_csv(args.output_dir / "buy_new_pipeline_scorecard.csv", index=False)
+    scorecard.to_csv(args.output_dir / "buy_new_pipeline_signal_scorecard.csv", index=False)
+    portfolio_scorecard.to_csv(
+        args.output_dir / "buy_new_pipeline_funded_portfolio_scorecard.csv",
+        index=False,
+    )
 
     print("\nCOHORT COUNTS")
     print(f"Existing BUY NEW events evaluated: {len(baseline)}")
@@ -367,6 +470,9 @@ def main():
     print("\nSCORECARD")
     print(scorecard.round(3).to_string(index=False))
     print(f"\nVERDICT: {verdict}")
+    print("\nFUNDED PORTFOLIO SCORECARD")
+    print(portfolio_scorecard.round(3).to_string(index=False))
+    print("NOTE: simplified fixed-slot ledger; it is not the production capital allocator.")
     print(f"Reports: {args.output_dir}")
 
 
