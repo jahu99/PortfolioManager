@@ -145,6 +145,28 @@ def rank_pipeline_candidates(raw: pd.DataFrame, slots: int = 3) -> dict[str, pd.
         if frame.empty:
             output[name] = pd.DataFrame()
             continue
+        # Cross-sectional percentiles are calculated within each signal date;
+        # per-ticker time-series scaling would make scores incomparable.
+        frame = frame.copy()
+        for source, target in (
+            ("ACCEL5", "_ACCEL_PCT"), ("RET5", "_RET5_PCT"),
+            ("VOL_RATIO", "_VOLUME_PCT"), ("BREAK20", "_BREAKOUT_PCT"),
+            ("SMA50_SLOPE", "_SLOPE_PCT"),
+        ):
+            frame[target] = frame.groupby("Signal Date")[source].rank(pct=True)
+        frame["Acceleration Score"] = (
+            0.55 * frame["_ACCEL_PCT"] + 0.25 * frame["_RET5_PCT"]
+            + 0.20 * frame["_VOLUME_PCT"]
+        )
+        frame["Breakout Score"] = (
+            0.50 * frame["_BREAKOUT_PCT"] + 0.30 * frame["_VOLUME_PCT"]
+            + 0.20 * frame["_SLOPE_PCT"]
+        )
+        frame["Hybrid Score"] = (
+            0.45 * frame["Acceleration Score"]
+            + 0.40 * frame["Breakout Score"]
+            + 0.15 * (1 - frame["Extension Penalty"].clip(0, 1))
+        )
         # First qualifying trigger per ticker/pipeline prevents repeated re-entry.
         frame = frame.sort_values(["Signal Date", "Ticker"], kind="mergesort")
         frame = frame.drop_duplicates("Ticker", keep="first")
