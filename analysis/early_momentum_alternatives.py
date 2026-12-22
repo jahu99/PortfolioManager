@@ -9,7 +9,10 @@ from analysis.indicators import add_indicators
 
 PIPELINES = ("MOMENTUM_ACCELERATION", "TREND_INITIATION", "HYBRID")
 DEFAULT_REENTRY_COOLDOWN_SESSIONS = 20
-BENCHMARK_TICKERS = {"SPY", "QQQ", "DIA", "IWM", "VTI", "VOO", "IVV", "RSP", "^GSPC", "^SPX", "^DJI", "^IXIC", "^NDX", "^RUT", "^FTSE"}
+BENCHMARK_TICKERS = {
+    "SPY", "QQQ", "DIA", "IWM", "VTI", "VOO", "IVV", "RSP",
+    "^GSPC", "^SPX", "^DJI", "^IXIC", "^NDX", "^RUT", "^FTSE",
+}
 
 
 def _features(raw: pd.DataFrame) -> pd.DataFrame:
@@ -197,7 +200,9 @@ def rank_pipeline_candidates(
         )
         # Prefer the full market-session calendar supplied by the candidate builder.
         if "Trading Session" not in frame:
-            date_number = {date: i for i, date in enumerate(sorted(frame["Signal Date"].unique()))}
+            date_number = {
+                date: i for i, date in enumerate(sorted(frame["Signal Date"].unique()))
+            }
             frame["Trading Session"] = frame["Signal Date"].map(date_number)
         selected_rows = []
         last_selected_session: dict[str, int] = {}
@@ -220,7 +225,10 @@ def rank_pipeline_candidates(
             selected_rows.append(chosen)
             for ticker in chosen["Ticker"].astype(str):
                 last_selected_session[ticker] = current_session
-        ranked = pd.concat(selected_rows, ignore_index=True) if selected_rows else pd.DataFrame(columns=frame.columns)
+        ranked = (
+            pd.concat(selected_rows, ignore_index=True)
+            if selected_rows else pd.DataFrame(columns=frame.columns)
+        )
         ranked["Pipeline"] = name
         output[name] = ranked
     return output
