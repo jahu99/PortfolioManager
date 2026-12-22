@@ -1,0 +1,367 @@
+"""Historical side-by-side comparison of existing BUY NEW vs early-entry engine.
+
+Run from repository root:
+    python -m analysis.buy_new_pipeline_comparison
+
+Read-only: reads the SQLite database and local price parquet cache; writes CSV
+reports under reports/research. It never changes production decisions or DB.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sqlite3
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from analysis.early_entry_engine import (
+    build_early_entry_signals,
+    rank_daily_signals,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DB = ROOT / "data" / "portfolio_manager.db"
+DEFAULT_CACHE = ROOT / "cache" / "prices"
+DEFAULT_OUTPUT = ROOT / "reports" / "research"
+COST_PER_ROUND_TRIP_PCT = 0.20
+HORIZONS = (5, 10, 20)
+MIN_HOLDOUT_DATES = 15
+MIN_HOLDOUT_TRADES_PER_PIPELINE = 20
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--start-date", default=None)
+    parser.add_argument("--end-date", default=None)
+    parser.add_argument("--slots", type=int, default=3)
+    return parser.parse_args()
+
+
+def load_price_cache(cache_dir: Path) -> dict[str, pd.DataFrame]:
+    """Load available parquet price histories; prefer the longest history."""
+    files = sorted(cache_dir.glob("*.parquet"))
+    by_ticker: dict[str, tuple[int, Path]] = {}
+    for path in files:
+        stem = path.stem
+        # Cache names are <ticker>_<period>.parquet; preserve ticker suffixes.
+        match = re.match(r"^(.*)_(\d+(?:\.\d+)?[a-zA-Z]+)$", stem)
+        if not match:
+            continue
+        ticker, period = match.groups()
+        period_rank = {"2y": 5, "18mo": 4, "1y": 3, "6mo": 2, "3mo": 1}.get(
+            period.lower(), 0
+        )
+        current = by_ticker.get(ticker.upper())
+        if current is None or period_rank > current[0]:
+            by_ticker[ticker.upper()] = (period_rank, path)
+
+    histories = {}
+    for ticker, (_, path) in by_ticker.items():
+        try:
+            frame = pd.read_parquet(path)
+            if frame is None or frame.empty or "Close" not in frame.columns:
+                continue
+            frame.index = pd.to_datetime(frame.index)
+            if getattr(frame.index, "tz", None) is not None:
+                frame.index = frame.index.tz_localize(None)
+            frame = frame[~frame.index.duplicated(keep="last")].sort_index()
+            if len(frame) >= 200:
+                histories[ticker] = frame
+        except Exception as exc:
+            print(f"CACHE_READ_ERROR {path.name}: {exc}")
+    return histories
+
+
+def load_existing_buy_new(db_path: Path) -> pd.DataFrame:
+    """Load authoritative final BUY NEW decisions, deduplicated by recommendation."""
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database not found: {db_path}")
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        tables = {
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if not {"audit_decisions", "recommendations"}.issubset(tables):
+            raise RuntimeError("Required audit_decisions/recommendations tables missing")
+
+        ad_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(audit_decisions)")
+        }
+        rec_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(recommendations)")
+        }
+        required = {"recommendation_id", "final_action", "decision_stage"}
+        missing = required - ad_cols
+        if missing:
+            raise RuntimeError(f"audit_decisions missing required columns: {sorted(missing)}")
+        if not {"id", "date", "ticker"}.issubset(rec_cols):
+            raise RuntimeError("recommendations needs id, date and ticker")
+
+        ticker_expr = (
+            "COALESCE(NULLIF(ad.ticker,''), r.ticker)"
+            if "ticker" in ad_cols else "r.ticker"
+        )
+        query = f"""
+            SELECT
+                ad.recommendation_id AS recommendation_id,
+                {ticker_expr} AS ticker,
+                r.date AS signal_date,
+                ad.final_action AS final_action
+            FROM audit_decisions ad
+            JOIN recommendations r
+              ON r.id = ad.recommendation_id
+            WHERE UPPER(TRIM(ad.final_action)) = 'BUY NEW'
+              AND UPPER(TRIM(ad.decision_stage)) = 'FINAL_PORTFOLIO_DECISION'
+              AND ad.recommendation_id IS NOT NULL
+            ORDER BY r.date, ad.recommendation_id
+        """
+        rows = pd.read_sql_query(query, conn)
+
+    if rows.empty:
+        raise RuntimeError("No authoritative final BUY NEW decisions found")
+
+    rows["ticker"] = rows["ticker"].astype(str).str.strip().str.upper()
+    rows["signal_date"] = pd.to_datetime(rows["signal_date"], errors="coerce")
+    rows = rows.dropna(subset=["signal_date"])
+    rows = rows[rows["ticker"].ne("") & rows["ticker"].ne("CASH")]
+    rows = rows.drop_duplicates("recommendation_id", keep="last")
+    rows = rows.drop_duplicates(["ticker", "signal_date"], keep="last")
+    rows["Signal Date"] = rows["signal_date"].dt.strftime("%Y-%m-%d")
+    rows["Ticker"] = rows["ticker"]
+    rows["Pipeline"] = "EXISTING_BUY_NEW"
+    return rows[["Ticker", "Signal Date", "Pipeline", "recommendation_id"]]
+
+
+def evaluate_events(
+    events: pd.DataFrame,
+    histories: dict[str, pd.DataFrame],
+) -> pd.DataFrame:
+    """Enter at next session Open; exit at horizon close; compute MAE."""
+    evaluated = []
+    for record in events.to_dict("records"):
+        ticker = str(record["Ticker"]).upper()
+        history = histories.get(ticker)
+        if history is None or history.empty or "Open" not in history or "Close" not in history:
+            continue
+
+        signal_date = pd.Timestamp(record["Signal Date"])
+        dates = pd.to_datetime(history.index)
+        future_positions = np.flatnonzero(dates > signal_date)
+        if len(future_positions) == 0:
+            continue
+        entry_pos = int(future_positions[0])
+        entry_price = pd.to_numeric(
+            pd.Series([history.iloc[entry_pos]["Open"]]), errors="coerce"
+        ).iloc[0]
+        if pd.isna(entry_price) or entry_price <= 0:
+            continue
+
+        output = dict(record)
+        output["Entry Date"] = dates[entry_pos].strftime("%Y-%m-%d")
+        output["Entry Open"] = float(entry_price)
+
+        for horizon in HORIZONS:
+            exit_pos = entry_pos + horizon - 1
+            if exit_pos >= len(history):
+                output[f"{horizon}D Return %"] = np.nan
+                output[f"{horizon}D Net Return %"] = np.nan
+                output[f"{horizon}D MAE %"] = np.nan
+                continue
+
+            exit_price = pd.to_numeric(
+                pd.Series([history.iloc[exit_pos]["Close"]]), errors="coerce"
+            ).iloc[0]
+            if pd.isna(exit_price) or exit_price <= 0:
+                output[f"{horizon}D Return %"] = np.nan
+                output[f"{horizon}D Net Return %"] = np.nan
+                output[f"{horizon}D MAE %"] = np.nan
+                continue
+
+            gross = (float(exit_price) / float(entry_price) - 1) * 100
+            window = history.iloc[entry_pos:exit_pos + 1]
+            low = pd.to_numeric(window["Low"], errors="coerce").min() if "Low" in window else np.nan
+            mae = (float(low) / float(entry_price) - 1) * 100 if pd.notna(low) else np.nan
+            output[f"{horizon}D Return %"] = gross
+            output[f"{horizon}D Net Return %"] = gross - COST_PER_ROUND_TRIP_PCT
+            output[f"{horizon}D MAE %"] = mae
+
+        evaluated.append(output)
+
+    return pd.DataFrame(evaluated)
+
+
+def make_candidate_events(
+    histories: dict[str, pd.DataFrame],
+    start_date: str | None,
+    end_date: str | None,
+    slots: int,
+) -> pd.DataFrame:
+    signals = []
+    for i, (ticker, prices) in enumerate(histories.items(), 1):
+        try:
+            found = build_early_entry_signals(
+                ticker, prices, start_date=start_date, end_date=end_date
+            )
+            if not found.empty:
+                signals.append(found)
+        except Exception as exc:
+            print(f"ENGINE_ERROR {ticker}: {exc}")
+
+        if i % 500 == 0:
+            print(f"Processed price histories: {i}/{len(histories)}")
+
+    if not signals:
+        return pd.DataFrame()
+
+    ranked = rank_daily_signals(pd.concat(signals, ignore_index=True), slots=slots)
+    ranked["Pipeline"] = "EARLY_ENTRY"
+    return ranked
+
+
+def bootstrap_mean_ci(values: pd.Series, seed: int = 42, reps: int = 3000):
+    clean = pd.to_numeric(values, errors="coerce").dropna().to_numpy()
+    if len(clean) < 2:
+        return np.nan, np.nan
+    rng = np.random.default_rng(seed)
+    samples = rng.choice(clean, size=(reps, len(clean)), replace=True).mean(axis=1)
+    return float(np.quantile(samples, 0.025)), float(np.quantile(samples, 0.975))
+
+
+def daily_returns(events: pd.DataFrame, dates: list[str], horizon: int) -> pd.Series:
+    """Equal-weight daily cohort return; dates without a candidate are cash (0%)."""
+    if events.empty:
+        return pd.Series(0.0, index=dates)
+    col = f"{horizon}D Net Return %"
+    grouped = events.groupby("Signal Date")[col].mean()
+    return pd.Series(
+        {date: float(grouped.get(date, 0.0)) for date in dates},
+        dtype=float,
+    )
+
+
+def build_scorecard(
+    baseline: pd.DataFrame,
+    candidate: pd.DataFrame,
+) -> tuple[pd.DataFrame, str]:
+    if baseline.empty:
+        raise RuntimeError("No baseline BUY NEW rows to compare")
+    all_dates = sorted(set(baseline["Signal Date"]) | set(candidate.get("Signal Date", [])))
+    if len(all_dates) < 10:
+        raise RuntimeError(f"Insufficient signal-date coverage: {len(all_dates)} dates")
+
+    split_at = max(1, int(len(all_dates) * 0.70))
+    holdout_dates = all_dates[split_at:]
+    if not holdout_dates:
+        raise RuntimeError("No chronological holdout dates available")
+
+    metrics = []
+    for segment, dates in (("ALL", all_dates), ("HOLDOUT", holdout_dates)):
+        base_seg = baseline[baseline["Signal Date"].isin(dates)]
+        cand_seg = candidate[candidate["Signal Date"].isin(dates)] if not candidate.empty else candidate
+        for horizon in HORIZONS:
+            b = pd.to_numeric(base_seg.get(f"{horizon}D Net Return %", pd.Series(dtype=float)), errors="coerce").dropna()
+            c = pd.to_numeric(cand_seg.get(f"{horizon}D Net Return %", pd.Series(dtype=float)), errors="coerce").dropna()
+            base_daily = daily_returns(base_seg, dates, horizon)
+            cand_daily = daily_returns(cand_seg, dates, horizon)
+            excess = cand_daily - base_daily
+            ci_low, ci_high = bootstrap_mean_ci(excess)
+            metrics.append({
+                "Segment": segment,
+                "Horizon": f"{horizon}D",
+                "Existing Trades": int(b.count()),
+                "New Trades": int(c.count()),
+                "Signal Dates": len(dates),
+                "Existing Mean Net %": float(b.mean()) if len(b) else np.nan,
+                "New Mean Net %": float(c.mean()) if len(c) else np.nan,
+                "Existing Win Rate %": float((b > 0).mean() * 100) if len(b) else np.nan,
+                "New Win Rate %": float((c > 0).mean() * 100) if len(c) else np.nan,
+                "Existing Mean MAE %": float(pd.to_numeric(base_seg.get(f"{horizon}D MAE %", pd.Series(dtype=float)), errors="coerce").mean()),
+                "New Mean MAE %": float(pd.to_numeric(cand_seg.get(f"{horizon}D MAE %", pd.Series(dtype=float)), errors="coerce").mean()),
+                "Daily Mean Excess pp": float(excess.mean()),
+                "Daily Excess 95% CI Low pp": ci_low,
+                "Daily Excess 95% CI High pp": ci_high,
+            })
+
+    scorecard = pd.DataFrame(metrics)
+    hold = scorecard[scorecard["Segment"].eq("HOLDOUT")].set_index("Horizon")
+    enough = (
+        len(holdout_dates) >= MIN_HOLDOUT_DATES
+        and all(int(hold.loc[f"{h}D", "Existing Trades"]) >= MIN_HOLDOUT_TRADES_PER_PIPELINE for h in HORIZONS)
+        and all(int(hold.loc[f"{h}D", "New Trades"]) >= MIN_HOLDOUT_TRADES_PER_PIPELINE for h in HORIZONS)
+    )
+    if not enough:
+        verdict = "INSUFFICIENT EVIDENCE"
+    else:
+        positive_20d_ci = hold.loc["20D", "Daily Excess 95% CI Low pp"] > 0
+        nonnegative_short = (
+            hold.loc["5D", "Daily Mean Excess pp"] >= 0
+            and hold.loc["10D", "Daily Mean Excess pp"] >= 0
+        )
+        mae_not_materially_worse = (
+            hold.loc["20D", "New Mean MAE %"]
+            >= hold.loc["20D", "Existing Mean MAE %"] - 1.0
+        )
+        verdict = (
+            "REPLACE CANDIDATE PASSES RESEARCH GATE"
+            if positive_20d_ci and nonnegative_short and mae_not_materially_worse
+            else "DO NOT REPLACE"
+        )
+    return scorecard, verdict
+
+
+def main():
+    args = parse_args()
+    print("BUY NEW PIPELINE SIDE-BY-SIDE HISTORICAL TEST")
+    print(f"Database: {args.db}")
+    print(f"Price cache: {args.cache_dir}")
+    print(f"Round-trip cost: {COST_PER_ROUND_TRIP_PCT:.2f}%")
+
+    histories = load_price_cache(args.cache_dir)
+    print(f"Readable ticker histories: {len(histories)}")
+    if not histories:
+        raise RuntimeError("No usable parquet price histories found")
+
+    baseline_raw = load_existing_buy_new(args.db)
+    if args.start_date:
+        baseline_raw = baseline_raw[baseline_raw["Signal Date"] >= args.start_date]
+    if args.end_date:
+        baseline_raw = baseline_raw[baseline_raw["Signal Date"] <= args.end_date]
+
+    candidate_raw = make_candidate_events(
+        histories, args.start_date, args.end_date, args.slots
+    )
+
+    baseline = evaluate_events(baseline_raw, histories)
+    candidate = evaluate_events(candidate_raw, histories)
+
+    if baseline.empty:
+        raise RuntimeError("Baseline decisions could not be matched to price histories")
+    if candidate.empty:
+        raise RuntimeError("Early-entry engine produced no selected candidates")
+
+    scorecard, verdict = build_scorecard(baseline, candidate)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    baseline.to_csv(args.output_dir / "buy_new_existing_events.csv", index=False)
+    candidate.to_csv(args.output_dir / "buy_new_early_entry_events.csv", index=False)
+    scorecard.to_csv(args.output_dir / "buy_new_pipeline_scorecard.csv", index=False)
+
+    print("\nCOHORT COUNTS")
+    print(f"Existing BUY NEW events evaluated: {len(baseline)}")
+    print(f"Early-entry selections evaluated: {len(candidate)}")
+    print(f"Existing signal dates: {baseline['Signal Date'].nunique()}")
+    print(f"Early-entry signal dates: {candidate['Signal Date'].nunique()}")
+    print("\nSCORECARD")
+    print(scorecard.round(3).to_string(index=False))
+    print(f"\nVERDICT: {verdict}")
+    print(f"Reports: {args.output_dir}")
+
+
+if __name__ == "__main__":
+    main()
