@@ -8,6 +8,8 @@ from analysis.indicators import add_indicators
 
 
 PIPELINES = ("MOMENTUM_ACCELERATION", "TREND_INITIATION", "HYBRID")
+DEFAULT_REENTRY_COOLDOWN_SESSIONS = 20
+BENCHMARK_TICKERS = {"SPY", "QQQ", "DIA", "IWM", "VTI", "VOO", "IVV", "RSP", "^GSPC", "^SPX", "^DJI", "^IXIC", "^NDX", "^RUT", "^FTSE"}
 
 
 def _features(raw: pd.DataFrame) -> pd.DataFrame:
@@ -54,11 +56,18 @@ def build_raw_pipeline_candidates(
 ) -> pd.DataFrame:
     """Build point-in-time candidate rows for three independent daily rankers."""
     pieces = []
+    session_dates: set[pd.Timestamp] = set()
     for ticker, raw in histories.items():
         try:
-            frame = _features(raw)
-            if frame.empty or len(frame) < 220:
+            ticker = str(ticker).upper().strip()
+            # Index proxies and broad-market ETFs remain benchmarks, never candidates.
+            if ticker.startswith("^") or ticker in BENCHMARK_TICKERS:
                 continue
+            frame = _features(raw)
+            # Indicator NaNs, not an arbitrary row-count threshold, govern eligibility.
+            if frame.empty:
+                continue
+            session_dates.update(pd.Timestamp(d) for d in frame.index)
             close = frame["Close"]
             trend = (close > frame["SMA200"]) & (frame["SMA50"] > frame["SMA200"])
             slope = frame["SMA50_SLOPE"] > 0
@@ -93,7 +102,7 @@ def build_raw_pipeline_candidates(
             selected = frame.loc[mask].copy()
             if selected.empty:
                 continue
-            selected["Ticker"] = str(ticker).upper().strip()
+            selected["Ticker"] = ticker
             selected["Signal Date"] = selected.index.strftime("%Y-%m-%d")
             selected["Acceleration Score"] = (
                 0.55 * _normalise(selected["ACCEL5"])
@@ -116,13 +125,27 @@ def build_raw_pipeline_candidates(
             pieces.append(selected.reset_index(drop=True))
         except (KeyError, TypeError, ValueError, ZeroDivisionError):
             continue
-    return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame()
+    if not pieces:
+        return pd.DataFrame()
+    result = pd.concat(pieces, ignore_index=True)
+    calendar = sorted(session_dates)
+    session_number = {date: i for i, date in enumerate(calendar)}
+    result["Trading Session"] = result["Signal Date"].map(
+        lambda value: session_number.get(pd.Timestamp(value))
+    )
+    return result
 
 
-def rank_pipeline_candidates(raw: pd.DataFrame, slots: int = 3) -> dict[str, pd.DataFrame]:
-    """Select up to slots per date for each pipeline; allow repeat dates, no look-ahead."""
+def rank_pipeline_candidates(
+    raw: pd.DataFrame,
+    slots: int = 3,
+    cooldown_sessions: int = DEFAULT_REENTRY_COOLDOWN_SESSIONS,
+) -> dict[str, pd.DataFrame]:
+    """Rank daily cross-sections; re-entry is blocked only for the configured cooldown."""
     if raw.empty:
         return {name: pd.DataFrame() for name in PIPELINES}
+    if cooldown_sessions < 0:
+        raise ValueError("cooldown_sessions must be non-negative")
     rules = {
         "MOMENTUM_ACCELERATION": (
             raw[raw["Acceleration Eligible"]],
@@ -167,16 +190,37 @@ def rank_pipeline_candidates(raw: pd.DataFrame, slots: int = 3) -> dict[str, pd.
             + 0.40 * frame["Breakout Score"]
             + 0.15 * (1 - frame["Extension Penalty"].clip(0, 1))
         )
-        # First qualifying trigger per ticker/pipeline prevents repeated re-entry.
-        frame = frame.sort_values(["Signal Date", "Ticker"], kind="mergesort")
-        frame = frame.drop_duplicates("Ticker", keep="first")
-        ranked = frame.sort_values(
+        frame = frame.sort_values(
             ["Signal Date", *columns],
             ascending=[True, *ascending],
             kind="mergesort",
-        ).copy()
-        ranked["Daily Rank"] = ranked.groupby("Signal Date").cumcount() + 1
-        ranked = ranked[ranked["Daily Rank"] <= int(slots)].copy()
+        )
+        # Prefer the full market-session calendar supplied by the candidate builder.
+        if "Trading Session" not in frame:
+            date_number = {date: i for i, date in enumerate(sorted(frame["Signal Date"].unique()))}
+            frame["Trading Session"] = frame["Signal Date"].map(date_number)
+        selected_rows = []
+        last_selected_session: dict[str, int] = {}
+        for _, daily in frame.groupby("Signal Date", sort=True):
+            session_values = daily["Trading Session"].dropna()
+            if session_values.empty:
+                continue
+            current_session = int(session_values.iloc[0])
+            if cooldown_sessions:
+                eligible = daily[daily["Ticker"].map(
+                    lambda ticker: current_session - last_selected_session.get(str(ticker), -10**9)
+                    >= cooldown_sessions
+                )]
+            else:
+                eligible = daily
+            chosen = eligible.head(int(slots)).copy()
+            if chosen.empty:
+                continue
+            chosen["Daily Rank"] = range(1, len(chosen) + 1)
+            selected_rows.append(chosen)
+            for ticker in chosen["Ticker"].astype(str):
+                last_selected_session[ticker] = current_session
+        ranked = pd.concat(selected_rows, ignore_index=True) if selected_rows else pd.DataFrame(columns=frame.columns)
         ranked["Pipeline"] = name
         output[name] = ranked
     return output
