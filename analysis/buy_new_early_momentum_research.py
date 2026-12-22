@@ -137,7 +137,7 @@ def main():
             )
             lo, hi = bootstrap_block_ci(excess, block_length=20)
             summary.append({
-                "Pipeline": name, "Horizon": f"{horizon}D",
+                "Segment": "ALL", "Pipeline": name, "Horizon": f"{horizon}D",
                 "Baseline Trades": len(b), "Candidate Trades": len(c),
                 "Baseline Mean Net %": b.mean() if len(b) else None,
                 "Candidate Mean Net %": c.mean() if len(c) else None,
@@ -153,6 +153,36 @@ def main():
                 "Pipeline": name, "Horizon": horizon, **result,
             })
 
+    # Keep the chronological holdout separate; do not tune on these dates.
+    holdout_start = "2026-11-25"
+    for segment, lower, upper in (
+        ("DEVELOPMENT", args.start_date, holdout_start),
+        ("HOLDOUT", holdout_start, args.end_date),
+    ):
+        segment_dates = [d for d in calendar if d >= lower and (upper is None or d < upper)]
+        if not segment_dates:
+            continue
+        base_seg = baseline[baseline["Signal Date"].isin(segment_dates)]
+        for name, full_events in evaluated.items():
+            events = full_events[full_events["Signal Date"].isin(segment_dates)]
+            for horizon in HORIZONS:
+                b = pd.to_numeric(base_seg.get(f"{horizon}D Net Return %", pd.Series(dtype=float)), errors="coerce").dropna()
+                c = pd.to_numeric(events.get(f"{horizon}D Net Return %", pd.Series(dtype=float)), errors="coerce").dropna()
+                base_daily = base_seg.groupby("Signal Date")[f"{horizon}D Net Return %"].mean() if not base_seg.empty else pd.Series(dtype=float)
+                cand_daily = events.groupby("Signal Date")[f"{horizon}D Net Return %"].mean() if not events.empty else pd.Series(dtype=float)
+                excess = pd.Series([float(cand_daily.get(d, 0.0) - base_daily.get(d, 0.0)) for d in segment_dates], dtype=float)
+                lo, hi = bootstrap_block_ci(excess, block_length=20)
+                summary.append({
+                    "Segment": segment, "Pipeline": name, "Horizon": f"{horizon}D",
+                    "Baseline Trades": len(b), "Candidate Trades": len(c),
+                    "Baseline Mean Net %": b.mean() if len(b) else None,
+                    "Candidate Mean Net %": c.mean() if len(c) else None,
+                    "Baseline Win Rate %": (b.gt(0).mean() * 100) if len(b) else None,
+                    "Candidate Win Rate %": (c.gt(0).mean() * 100) if len(c) else None,
+                    "Daily Mean Excess pp": excess.mean() if len(excess) else None,
+                    "Daily Excess 95% CI Low pp": lo, "Daily Excess 95% CI High pp": hi,
+                    "Trading Sessions": len(segment_dates),
+                })
     args.output_dir.mkdir(parents=True, exist_ok=True)
     baseline.to_csv(args.output_dir / "corrected_latest_run_baseline.csv", index=False)
     audit_rows.to_csv(args.output_dir / "latest_run_audit_decisions_raw.csv", index=False)
