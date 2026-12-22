@@ -254,16 +254,8 @@ def simulate_funded_portfolio(events, histories, horizon, slots=3, initial_capit
     positions, equity_rows = [], []
     completed = skipped_no_slot = skipped_no_cash = 0
     for date in calendars:
-        remaining = []
-        for pos in positions:
-            if pos["exit_date"] <= date:
-                close = float(histories[pos["ticker"]].loc[pos["exit_date"], "Close"])
-                proceeds = pos["shares"] * close
-                cash += proceeds - pos["notional"] * COST_PER_ROUND_TRIP_PCT / 100.0
-                completed += 1
-            else:
-                remaining.append(pos)
-        positions = remaining
+        # Entries occur at the Open; exits occur at the Close. Do not reuse
+        # proceeds from a same-day exit to fund an entry at that day's Open.
         todays = sorted(schedule.get(date, []), key=lambda r: (int(r.get("Daily Rank", 999999)), str(r.get("Ticker", ""))))
         for row in todays:
             if len(positions) >= slots:
@@ -288,6 +280,16 @@ def simulate_funded_portfolio(events, histories, horizon, slots=3, initial_capit
             cash -= notional
             positions.append({"ticker": ticker, "shares": notional / entry_price,
                               "notional": notional, "exit_date": pd.Timestamp(dates[exit_pos])})
+        remaining = []
+        for pos in positions:
+            if pos["exit_date"] <= date:
+                close = float(histories[pos["ticker"]].loc[pos["exit_date"], "Close"])
+                proceeds = pos["shares"] * close
+                cash += proceeds - pos["notional"] * COST_PER_ROUND_TRIP_PCT / 100.0
+                completed += 1
+            else:
+                remaining.append(pos)
+        positions = remaining
         market_value = 0.0
         for pos in positions:
             hist = histories[pos["ticker"]]
