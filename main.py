@@ -782,6 +782,14 @@ def main():
                             2
                         ),
 
+                    # Preserve exact source price and market-data date
+                    # for BUY NEW shadow return reconciliation.
+                    "Price Raw":
+                        float(latest["Close"]),
+
+                    "Price Date":
+                        pd.Timestamp(df.index[-1]).date().isoformat(),
+
                     "RSI":
                         round(
                             float(
@@ -1308,6 +1316,7 @@ def main():
     capital_allocation = None
     market_intelligence = pd.DataFrame()
     buy_new_candidates = pd.DataFrame()
+    buy_new_shadow_candidates = None
     buy_new_snapshot_paths = None
 
     try:
@@ -1342,6 +1351,29 @@ def main():
                 signal_date=buy_new_signal_date,
             )
         )
+
+        # Build a separate, untruncated candidate set for the
+        # qualification-age shadow. Production continues to use
+        # the existing top-15 candidate shortlist above.
+        try:
+            buy_new_shadow_candidates = select_buy_new_candidates(
+                pd.DataFrame(buy_new_selection_pool),
+                portfolio_summary=portfolio_summary,
+                top_n=None,
+                signal_date=buy_new_signal_date,
+            )
+            print(
+                "BUY NEW QUALIFICATION-AGE SHADOW INPUT:",
+                len(buy_new_shadow_candidates),
+                "eligible candidates before the production top-15 limit.",
+            )
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError) as shadow_selection_error:
+            buy_new_shadow_candidates = None
+            print(
+                "BUY NEW QUALIFICATION-AGE SHADOW INPUT INCOMPLETE:",
+                type(shadow_selection_error).__name__,
+                str(shadow_selection_error),
+            )
 
         # Read-only audit: preserve the exact full scan input.
         # Snapshot failure must never interrupt portfolio processing.
@@ -2238,6 +2270,8 @@ def main():
                 portfolio_health=portfolio_health,
                 capital_allocation=capital_allocation,
                 buy_new_candidates=buy_new_candidates,
+                buy_new_shadow_candidates=buy_new_shadow_candidates,
+                buy_new_signal_date=buy_new_signal_date,
                 recommendation_intelligence=(
                     recommendation_intelligence
                 ),
