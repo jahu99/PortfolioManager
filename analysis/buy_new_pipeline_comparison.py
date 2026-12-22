@@ -112,7 +112,7 @@ def load_existing_buy_new(db_path: Path) -> pd.DataFrame:
             SELECT
                 ad.recommendation_id AS recommendation_id,
                 {ticker_expr} AS ticker,
-                r.date AS signal_date,
+                DATE(ad.created_at) AS signal_date,
                 ad.final_action AS final_action
             FROM audit_decisions ad
             JOIN recommendations r
