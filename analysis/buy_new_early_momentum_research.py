@@ -115,6 +115,10 @@ def main():
     summary = []
     overlap_rows = []
     portfolio_rows = []
+    for horizon in HORIZONS:
+        result = simulate_funded_portfolio(baseline, histories, horizon, args.slots)
+        portfolio_rows.append({"Pipeline": "EXISTING_BUY_NEW", "Horizon": horizon, **result})
+
     baseline_keys = set(zip(baseline.get("Ticker", []), baseline.get("Signal Date", [])))
     for name, events in evaluated.items():
         candidate_keys = set(zip(events.get("Ticker", []), events.get("Signal Date", [])))
@@ -194,7 +198,7 @@ def main():
     pd.DataFrame(portfolio_rows).to_csv(args.output_dir / "funded_portfolio_comparison.csv", index=False)
 
     print("LATEST-RUN BASELINE AUDIT")
-    print(f"Latest-run dates: {audit_rows['run_date'].nunique()}")
+    print(f"Latest-run dates containing BUY NEW: {audit_rows['run_date'].nunique()}")
     print(f"Raw final BUY NEW audit rows: {len(audit_rows)}")
     print(f"Linked recommendation rows: {audit_rows['recommendation_id'].notna().sum()}")
     print(f"Unlinked rows (date uses audit run date): {(audit_rows['recommendation_id'].isna()).sum()}")
