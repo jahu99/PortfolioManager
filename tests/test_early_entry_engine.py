@@ -102,11 +102,11 @@ def test_funded_portfolio_uses_next_open_and_fixed_round_trip_cost():
     )
     events = pd.DataFrame(
         [{"Ticker": "AAA", "Signal Date": "2025-12-31",
-          "Entry Date": "2026-01-01", "Entry Open": 99.0, "Daily Rank": 1}]
+          "Entry Date": "2026-01-02", "Entry Open": 100.0, "Daily Rank": 1}]
     )
     result = simulate_funded_portfolio(
         events, {"AAA": history}, horizon=5, slots=3, initial_capital=100000.0
     )
     assert result["trades"] == 1
-    assert result["ending_equity"] == pytest.approx(101818.18, abs=0.02)
+    assert result["ending_equity"] == pytest.approx(101600.0, abs=0.02)
     assert result["skipped_no_slot"] == 0
