@@ -3189,6 +3189,155 @@ def score_ai_decision(
     )
 
     # --------------------------------------------------------
+    # PROSPECTIVE CONFIDENCE SHADOW — OBSERVATIONAL ONLY.
+    #
+    # Capture the first 30 eligible BUY NEW candidates in a
+    # dedicated sidecar database. The shadow score is never
+    # returned as the live Decision Confidence and is never
+    # passed to downstream governance.
+    # --------------------------------------------------------
+
+    if (
+        action == "BUY NEW"
+        and evidence_score >= 70.0
+    ):
+        try:
+            learning_horizon_for_shadow = (
+                get_preferred_learning_horizon(context)
+            )
+            learning_observations_for_shadow = (
+                get_preferred_learning_observations(context)
+            )
+            bucket_observations_for_shadow = (
+                get_score_bucket_observations(context)
+            )
+
+            if learning_horizon_for_shadow == "60D":
+                if learning_observations_for_shadow >= STRONG_RELIABILITY_OBSERVATIONS:
+                    learning_points = 20.0
+                elif learning_observations_for_shadow >= MIN_RELIABILITY_OBSERVATIONS:
+                    learning_points = 15.0
+                elif learning_observations_for_shadow > 0:
+                    learning_points = 8.0
+                else:
+                    learning_points = 0.0
+            elif learning_horizon_for_shadow in {"10D", "5D", "LEGACY"}:
+                if learning_observations_for_shadow >= MIN_RELIABILITY_OBSERVATIONS:
+                    learning_points = 12.0
+                elif learning_observations_for_shadow > 0:
+                    learning_points = 8.0
+                else:
+                    learning_points = 0.0
+            else:
+                learning_points = 0.0
+
+            if bucket_observations_for_shadow >= MIN_RELIABILITY_OBSERVATIONS:
+                bucket_points = 10.0
+            elif bucket_observations_for_shadow > 0:
+                bucket_points = 5.0
+            else:
+                bucket_points = 0.0
+
+            investment_points = 25.0 if get_investment_score(context) > 0 else 0.0
+            signal_points = 15.0 if get_signal(context) else 0.0
+            portfolio_points = (
+                10.0
+                if get_allocation(context) > 0 or get_existing_holding(context)
+                else 0.0
+            )
+            sector_points = 5.0 if get_sector_allocation(context) > 0 else 0.0
+            risk_points = 15.0 if get_risk_score(context) > 0 else 0.0
+
+            completeness_components = {
+                "investment_score": {
+                    "value": get_investment_score(context),
+                    "points": investment_points,
+                },
+                "signal": {
+                    "value": get_signal(context),
+                    "points": signal_points,
+                },
+                "portfolio_allocation_or_existing_holding": {
+                    "allocation_pct": get_allocation(context),
+                    "existing_holding": get_existing_holding(context),
+                    "points": portfolio_points,
+                },
+                "sector_allocation_pct": {
+                    "value": get_sector_allocation(context),
+                    "points": sector_points,
+                },
+                "risk_score": {
+                    "value": get_risk_score(context),
+                    "points": risk_points,
+                },
+                "preferred_learning": {
+                    "horizon": learning_horizon_for_shadow,
+                    "observations": learning_observations_for_shadow,
+                    "points": learning_points,
+                },
+                "score_bucket": {
+                    "observations": bucket_observations_for_shadow,
+                    "points": bucket_points,
+                },
+                "total": evidence_confidence,
+            }
+
+            if decision_support == "SUPPORTED":
+                current_adjustment_for_shadow = 5.0
+            elif decision_support == "CONDITIONAL":
+                current_adjustment_for_shadow = -5.0
+            else:
+                current_adjustment_for_shadow = -15.0
+
+            if evidence_score >= 75.0:
+                smooth_adjustment_for_shadow = 5.0
+            elif evidence_score >= 60.0:
+                smooth_adjustment_for_shadow = (
+                    -5.0 + (10.0 * (evidence_score - 60.0) / 15.0)
+                )
+            else:
+                smooth_adjustment_for_shadow = -15.0
+
+            upstream_confidence_for_shadow = get_confidence(context)
+            smooth_preblend = (
+                evidence_score * 0.70
+                + evidence_confidence * 0.30
+                + smooth_adjustment_for_shadow
+            )
+
+            if upstream_confidence_for_shadow is not None:
+                smooth_preblend = (
+                    smooth_preblend * 0.85
+                    + upstream_confidence_for_shadow * 0.15
+                )
+
+            smooth_confidence_for_shadow = round(
+                clamp(smooth_preblend),
+                2,
+            )
+
+            from analysis.confidence_shadow import record_observation
+
+            record_observation(
+                context=context,
+                action=action,
+                evidence_score=evidence_score,
+                decision_support=decision_support,
+                completeness=evidence_confidence,
+                completeness_components=completeness_components,
+                upstream_confidence=upstream_confidence_for_shadow,
+                current_confidence=decision_confidence,
+                smooth_confidence=smooth_confidence_for_shadow,
+                current_adjustment=current_adjustment_for_shadow,
+                smooth_adjustment=round(smooth_adjustment_for_shadow, 4),
+            )
+
+        except Exception:
+            # Shadow capture is fail-safe: it cannot interrupt or
+            # alter the existing scoring and decision path.
+            pass
+
+    # --------------------------------------------------------
     # Data quality.
     # --------------------------------------------------------
 
