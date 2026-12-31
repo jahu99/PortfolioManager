@@ -5,7 +5,7 @@ This module writes only to a dedicated sidecar SQLite database:
 data/decision_confidence_shadow.db
 
 It never changes a portfolio decision or the main portfolio database.
-The first 30 eligible BUY NEW observations are retained.
+The first 30 BUY NEW observations are retained.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def record_observation(
     current_adjustment: float,
     smooth_adjustment: float,
 ) -> dict:
-    """Persist one eligible observation; fail closed without affecting scoring."""
+    """Persist one BUY NEW observation; fail closed without affecting scoring."""
     if str(action).strip().upper() != "BUY NEW":
         return {"recorded": False, "reason": "not_buy_new"}
 
