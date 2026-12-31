@@ -58,3 +58,47 @@ def test_evidence_snapshot_rejects_id_mismatch(monkeypatch):
         {"Ticker": "KBR", "Recommendation ID": 41}
     )
     assert result == {}
+
+
+def test_current_candidate_value_takes_precedence_over_snapshot():
+    result = ai_decision_context.merge_evidence_value(
+        {"Risk Score": 10},
+        {"risk_score": 35},
+        "Risk Score",
+        evidence_key="risk_score",
+        default=0,
+    )
+    assert result == 10
+
+
+def test_snapshot_value_is_fallback_when_candidate_value_missing():
+    result = ai_decision_context.merge_evidence_value(
+        {},
+        {"risk_score": 35},
+        "Risk Score",
+        evidence_key="risk_score",
+        default=0,
+    )
+    assert result == 35
+
+
+def test_default_is_used_when_candidate_and_snapshot_values_missing():
+    result = ai_decision_context.merge_evidence_value(
+        {},
+        {},
+        "Risk Score",
+        evidence_key="risk_score",
+        default=0,
+    )
+    assert result == 0
+
+
+def test_zero_candidate_value_is_preserved():
+    result = ai_decision_context.merge_evidence_value(
+        {"Risk Score": 0},
+        {"risk_score": 35},
+        "Risk Score",
+        evidence_key="risk_score",
+        default=10,
+    )
+    assert result == 0

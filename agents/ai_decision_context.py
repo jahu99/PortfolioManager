@@ -2256,30 +2256,32 @@ def merge_evidence_value(
     default: Any = None,
 ) -> Any:
     """
-    Return the recommendation snapshot value when available,
-    otherwise fall back to the existing candidate value.
+    Prefer values from the current candidate evaluation.
 
-    The database snapshot is preferred because it represents the
-    evidence available when the recommendation was generated.
+    The recommendation snapshot is historical fallback evidence only.
+    It must not overwrite a value supplied by the current evaluation.
     """
-
-    if (
-        evidence
-        and
-        evidence.get(
-            evidence_key
-        ) is not None
-    ):
-
-        return evidence.get(
-            evidence_key
-        )
-
-    return get_value(
+    current_value = get_value(
         candidate,
         *candidate_keys,
-        default=default,
+        default=None,
     )
+
+    if current_value is not None:
+        try:
+            if not pd.isna(current_value):
+                if not (
+                    isinstance(current_value, str)
+                    and not current_value.strip()
+                ):
+                    return current_value
+        except (TypeError, ValueError):
+            return current_value
+
+    if evidence and evidence.get(evidence_key) is not None:
+        return evidence[evidence_key]
+
+    return default
 
 
 # ============================================================
