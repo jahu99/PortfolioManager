@@ -20,7 +20,6 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 SHADOW_DB = ROOT / "data" / "decision_confidence_shadow.db"
 MAX_OBSERVATIONS = 30
-MIN_EVIDENCE = 70.0
 MIN_CONFIDENCE = 65.0
 
 
@@ -77,8 +76,6 @@ def record_observation(
         return {"recorded": False, "reason": "not_buy_new"}
 
     evidence = _number(evidence_score)
-    if evidence < MIN_EVIDENCE:
-        return {"recorded": False, "reason": "below_evidence_floor"}
 
     ticker = str(_nested_value(context, "Ticker", "ticker", "Symbol", "symbol") or "").strip().upper()
     if not ticker:
