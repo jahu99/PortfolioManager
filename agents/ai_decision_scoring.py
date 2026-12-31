@@ -3085,6 +3085,70 @@ def calculate_confidence(
     )
 
 
+def _record_confidence_shadow_observation(**kwargs):
+    """
+    Record one prospective confidence-shadow observation and expose
+    the recorder outcome without allowing shadow failures to affect
+    live scoring or governance.
+    """
+
+    context = kwargs.get("context", {})
+    ticker = clean_text(
+        get_value(
+            context,
+            "Ticker",
+            "ticker",
+            "Symbol",
+            "symbol",
+            default="UNKNOWN",
+        ),
+        "UNKNOWN",
+    )
+
+    try:
+        from analysis.confidence_shadow import record_observation
+
+        result = record_observation(**kwargs)
+
+        if not isinstance(result, dict):
+            print(
+                f"CONFIDENCE SHADOW: {ticker} | "
+                f"REJECTED | invalid recorder response"
+            )
+            return {
+                "recorded": False,
+                "reason": "invalid_recorder_response",
+            }
+
+        if result.get("recorded") is True:
+            print(
+                f"CONFIDENCE SHADOW: {ticker} | "
+                f"RECORDED | "
+                f"count={result.get('count', '?')} | "
+                f"remaining={result.get('remaining', '?')}"
+            )
+        else:
+            print(
+                f"CONFIDENCE SHADOW: {ticker} | "
+                f"NOT RECORDED | "
+                f"reason={result.get('reason', 'unknown')} | "
+                f"count={result.get('count', '?')}"
+            )
+
+        return result
+
+    except Exception as exc:
+        print(
+            f"CONFIDENCE SHADOW: {ticker} | "
+            f"WRITE ERROR | {type(exc).__name__}: {exc}"
+        )
+        return {
+            "recorded": False,
+            "reason": "shadow_write_error",
+            "error": str(exc),
+        }
+
+
 # ============================================================
 # Main scoring function
 # ============================================================
@@ -3313,9 +3377,7 @@ def score_ai_decision(
                 2,
             )
 
-            from analysis.confidence_shadow import record_observation
-
-            record_observation(
+            _record_confidence_shadow_observation(
                 context=context,
                 action=action,
                 evidence_score=evidence_score,
@@ -3330,9 +3392,23 @@ def score_ai_decision(
             )
 
         except Exception as exc:
-            # Shadow capture is fail-safe: it cannot interrupt or
-            # alter the existing scoring and decision path.
-            print(f"CONFIDENCE SHADOW CAPTURE ERROR: {exc}")
+            # Shadow capture is fail-safe: expose the failure while
+            # preserving the existing scoring and decision path.
+            ticker_for_shadow_error = clean_text(
+                get_value(
+                    context,
+                    "Ticker",
+                    "ticker",
+                    "Symbol",
+                    "symbol",
+                    default="UNKNOWN",
+                ),
+                "UNKNOWN",
+            )
+            print(
+                f"CONFIDENCE SHADOW: {ticker_for_shadow_error} | "
+                f"CAPTURE ERROR | {type(exc).__name__}: {exc}"
+            )
 
     # --------------------------------------------------------
     # Data quality.
