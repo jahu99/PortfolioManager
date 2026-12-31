@@ -3191,7 +3191,7 @@ def score_ai_decision(
     # --------------------------------------------------------
     # PROSPECTIVE CONFIDENCE SHADOW — OBSERVATIONAL ONLY.
     #
-    # Capture the first 30 eligible BUY NEW candidates in a
+    # Capture the first 30 BUY NEW candidates in a
     # dedicated sidecar database. The shadow score is never
     # returned as the live Decision Confidence and is never
     # passed to downstream governance.
