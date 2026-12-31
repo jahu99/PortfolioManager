@@ -2209,15 +2209,44 @@ def get_recommendation_evidence_snapshot(
         return {}
 
     try:
-        return get_recommendation_evidence(
+        evidence = get_recommendation_evidence(
             int(recommendation_id)
         ) or {}
-    except (
-        TypeError,
-        ValueError,
-        Exception,
+    except Exception:
+        return {}
+
+    if not isinstance(evidence, dict) or not evidence:
+        return {}
+
+    # A recommendation ID is not sufficient by itself: the immutable
+    # snapshot must also identify the same recommendation and ticker.
+    candidate_ticker = clean_ticker(
+        get_value(
+            candidate,
+            "Ticker",
+            "ticker",
+            "Symbol",
+            "symbol",
+            default="",
+        )
+    )
+    evidence_ticker = clean_ticker(evidence.get("ticker"))
+
+    try:
+        requested_id = int(recommendation_id)
+        evidence_id = int(evidence.get("recommendation_id"))
+    except (TypeError, ValueError, OverflowError):
+        return {}
+
+    if (
+        not candidate_ticker
+        or not evidence_ticker
+        or candidate_ticker != evidence_ticker
+        or requested_id != evidence_id
     ):
         return {}
+
+    return evidence
 
 def merge_evidence_value(
     candidate: Any,
