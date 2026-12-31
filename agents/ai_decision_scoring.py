@@ -3197,10 +3197,7 @@ def score_ai_decision(
     # passed to downstream governance.
     # --------------------------------------------------------
 
-    if (
-        action == "BUY NEW"
-        and evidence_score >= 70.0
-    ):
+    if action == "BUY NEW":
         try:
             learning_horizon_for_shadow = (
                 get_preferred_learning_horizon(context)
@@ -3332,10 +3329,10 @@ def score_ai_decision(
                 smooth_adjustment=round(smooth_adjustment_for_shadow, 4),
             )
 
-        except Exception:
+        except Exception as exc:
             # Shadow capture is fail-safe: it cannot interrupt or
             # alter the existing scoring and decision path.
-            pass
+            print(f"CONFIDENCE SHADOW CAPTURE ERROR: {exc}")
 
     # --------------------------------------------------------
     # Data quality.
