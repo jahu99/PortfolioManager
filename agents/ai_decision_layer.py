@@ -210,6 +210,27 @@ def normalise_action(
     ).upper()
 
 
+def normalise_decision_action(
+    value: Any,
+    existing_holding: bool,
+) -> str:
+    """
+    Map legacy portfolio actions to the governed decision vocabulary.
+
+    Generic BUY is ownership-sensitive. WATCH is a non-trading stance
+    and is represented as HOLD in the deterministic scoring contract.
+    """
+    action = normalise_action(value)
+
+    if action == "BUY":
+        return "BUY MORE" if existing_holding else "BUY NEW"
+
+    if action == "WATCH":
+        return "HOLD"
+
+    return action
+
+
 def clean_ticker(
     value: Any,
 ) -> str:
@@ -952,6 +973,12 @@ def _normalise_candidate(
             portfolio,
             candidate,
         )
+
+    # Resolve generic legacy actions only after ownership is authoritative.
+    proposed_action = normalise_decision_action(
+        proposed_action,
+        existing_holding,
+    )
 
     # ========================================================
     # Quantity
